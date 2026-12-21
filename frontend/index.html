@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Ctext x='16' y='23' font-family='Georgia,serif' font-size='22' text-anchor='middle' fill='white'%3E%E2%88%AB%3C/text%3E%3C/svg%3E" />
+  <title>研数 AI · 极简定制学习系统</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("ys_theme");
+        if (t === "dark") document.documentElement.setAttribute("data-theme", "dark");
+        if (navigator.userAgent.indexOf("YaoshuDesktop") !== -1) {
+          document.documentElement.classList.add("is-desktop");
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/vendor/katex/katex.min.css" />
+  <link rel="stylesheet" href="/styles.css?v=20261221k" />
+</head>
+<body>
+  <!-- 苹果风格一体化标题栏（仅在独立桌面客户端显示） -->
+  <header class="mac-titlebar" id="mac-titlebar" aria-label="窗口标题栏">
+    <div class="mac-titlebar-left" id="mac-titlebar-left"></div>
+    <div class="mac-titlebar-drag" id="mac-titlebar-drag">
+      <span class="mac-titlebar-title">研数 AI · 考研数学定制学习系统</span>
+      <div class="mac-traffic-lights" role="group" aria-label="窗口控制">
+        <button type="button" class="mac-dot mac-min" id="btn-win-min" title="最小化" aria-label="最小化窗口">
+          <svg viewBox="0 0 12 12" width="7" height="7" aria-hidden="true">
+            <path d="M2 6h8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+          </svg>
+        </button>
+        <button type="button" class="mac-dot mac-max" id="btn-win-max" title="最大化 / 还原" aria-label="最大化或还原窗口">
+          <svg viewBox="0 0 12 12" width="7" height="7" aria-hidden="true">
+            <path d="M2.5 7.5L2.5 9.5L4.5 9.5M9.5 4.5L9.5 2.5L7.5 2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+          </svg>
+        </button>
+        <button type="button" class="mac-dot mac-close" id="btn-win-close" title="关闭" aria-label="关闭窗口">
+          <svg viewBox="0 0 12 12" width="7" height="7" aria-hidden="true">
+            <path d="M2.2 2.2L9.8 9.8M9.8 2.2L2.2 9.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <!-- 左侧极简导航栏：严格两栏 -->
+    <aside class="sidebar" aria-label="主导航">
+      <div class="sidebar-brand">
+        <span class="brand-mark" aria-hidden="true">∫</span>
+        <span class="brand-name">研数 AI</span>
+      </div>
+
+      <button type="button" class="btn-new-chat" id="btn-new-chat">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14"></path>
+        </svg>
+        <span>新建对话</span>
+      </button>
+
+      <nav class="side-nav" role="tablist" aria-label="视图切换">
+        <button type="button" class="side-item is-active" role="tab" aria-selected="true" data-view="chat">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+          </svg>
+          <span class="side-label">AI 对话</span>
+        </button>
+
+        <button type="button" class="side-item" role="tab" aria-selected="false" data-view="map">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="5" cy="6" r="2.5"></circle>
+            <circle cx="19" cy="6" r="2.5"></circle>
+            <circle cx="12" cy="18" r="2.5"></circle>
+            <path d="M7.5 6h9M6.4 8.1l4.2 7.8M17.6 8.1l-4.2 7.8"></path>
+          </svg>
+          <span class="side-label">错点地图</span>
+          <span class="side-badge num hidden" id="nav-red-badge">0</span>
+        </button>
+      </nav>
+
+      <div class="session-section" id="session-section" aria-label="历史对话">
+        <div class="session-section-label">历史对话</div>
+        <div class="session-list" id="session-list"></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button type="button" class="side-util-item" id="btn-open-import-textbook" title="导入 .md / .txt / .pdf 教材或二级结论笔记">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+          </svg>
+          <span class="side-label">导入教材</span>
+        </button>
+
+        <button type="button" class="side-util-item" id="btn-open-import-problemset" title="导入 .pdf / .jsonl / .zip 套题或习题册">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="12" y1="18" x2="12" y2="12"></line>
+            <line x1="9" y1="15" x2="15" y2="15"></line>
+          </svg>
+          <span class="side-label">导入套题</span>
+        </button>
+
+        <button type="button" class="side-util-item" id="btn-open-settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span class="side-label">设置</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- 主内容区 -->
+    <main class="main-area">
+      <!-- 视图 1：AI 对话 + 按需展开交互式板书 -->
+      <section id="view-chat" class="view is-active" aria-label="AI 对话">
+        <div class="chat-layout" id="chat-layout">
+          <!-- 左：按需展开的交互式板书 -->
+          <aside class="board-pane hidden" id="board-pane" aria-label="交互式板书">
+            <header class="board-head">
+              <div class="board-head-left">
+                <span class="board-dot" aria-hidden="true"></span>
+                <strong>交互式板书</strong>
+              </div>
+              <button type="button" class="btn-icon-close" id="btn-close-board" title="收起板书" aria-label="收起板书">×</button>
+            </header>
+
+            <div class="board-scroll" id="board-scroll">
+              <!-- 原题卡片 -->
+              <article class="board-problem-card">
+                <div class="board-problem-meta">
+                  <span class="board-source" id="board-source"></span>
+                  <span class="iso-badge hidden" id="board-iso-badge">AI 同构微调</span>
+                </div>
+                <div class="board-stem" id="board-stem"></div>
+                <div class="board-conclusions hidden" id="board-conclusions"></div>
+              </article>
+
+              <!-- 精简切换条 -->
+              <div class="board-tools">
+                <button type="button" class="tool-pill" id="btn-toggle-hint">破题 3 行引导</button>
+                <button type="button" class="tool-pill" id="btn-toggle-official">老师原版解析</button>
+              </div>
+
+              <!-- 破题 3 行引导 -->
+              <div class="board-hint hidden" id="board-hint"></div>
+
+              <!-- 官方解析（默认隐藏，点击懒加载） -->
+              <div class="board-official hidden" id="board-official"></div>
+
+              <!-- 折叠式解题步骤板书 -->
+              <div class="board-steps-wrap">
+                <div class="board-steps-label">
+                  <span>解题步骤</span>
+                  <span class="muted-small">点选某一步 → 右侧对话自动聚焦该步</span>
+                </div>
+                <div class="steps-list" id="board-steps"></div>
+              </div>
+            </div>
+
+            <!-- 10 秒零摩擦归因确认条（点「看提示做出」/「仍然卡壳」时展开） -->
+            <div class="review-drawer hidden" id="review-drawer" aria-label="快速归因确认">
+              <div class="review-drawer-head">
+                <span id="review-drawer-title">AI 预填归因（1 秒确认入库）</span>
+                <button type="button" class="btn-drawer-x" id="btn-cancel-review" aria-label="取消">×</button>
+              </div>
+              <div class="review-field">
+                <label for="review-stage">卡壳环节</label>
+                <select id="review-stage">
+                  <option value="知识/结论盲区">知识/结论盲区</option>
+                  <option value="思路转化卡壳">思路转化卡壳</option>
+                  <option value="审题/边界陷阱">审题/边界陷阱</option>
+                </select>
+              </div>
+              <div class="review-field">
+                <label for="review-reason">一句话死因</label>
+                <input type="text" id="review-reason" maxlength="80" placeholder="正在由 AI 结合对话自动提炼..." />
+              </div>
+              <div class="review-actions">
+                <button type="button" class="btn-review-cancel" id="btn-review-dismiss">取消</button>
+                <button type="button" class="btn-review-confirm" id="btn-review-confirm">确认写入错点地图</button>
+              </div>
+            </div>
+
+            <!-- 底部极简掌握反馈（直连错点地图，含纯粗心一秒拦截） -->
+            <footer class="board-foot">
+              <span class="board-foot-label">记录结果：</span>
+              <div class="board-foot-btns">
+                <button type="button" class="fb-btn fb-careless" data-fb="careless" title="纯粗心/笔误，拦截不扣健康分">纯粗心</button>
+                <button type="button" class="fb-btn fb-ok" data-fb="ok">独立做对</button>
+                <button type="button" class="fb-btn fb-warn" data-fb="warn">看提示做出</button>
+                <button type="button" class="fb-btn fb-bad" data-fb="bad">仍然卡壳</button>
+              </div>
+            </footer>
+          </aside>
+
+          <!-- 可自由拖拽调节板书与对话栏比例的分隔条 -->
+          <div class="split-resizer hidden" id="board-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调节板书与对话栏比例（双击重置）" tabindex="0" title="拖动调节左右比例 · 双击重置">
+            <span class="resizer-grip" aria-hidden="true"></span>
+          </div>
+
+          <!-- 右：唯一讲述 AI 对话主区 -->
+          <div class="chat-pane" id="chat-pane">
+            <div class="chat-scroll" id="chat-scroll">
+              <!-- 空状态欢迎页（清爽无建议数据） -->
+              <div class="welcome-wrap" id="welcome-wrap">
+                <div class="welcome-badge">研数 AI Tutor</div>
+                <h1 class="welcome-title">直接向 AI 提问、要题，或发一道不会的题</h1>
+                <p class="welcome-sub">可从左下角导入教材笔记与套题，或在下方直接粘贴（Ctrl+V）题图与手写草稿纸。</p>
+              </div>
+
+              <!-- 消息流 -->
+              <div class="chat-stream hidden" id="chat-stream"></div>
+            </div>
+
+            <!-- 底部圆角输入框 -->
+            <div class="composer-shell">
+              <div class="board-reopen-bar hidden" id="board-reopen-bar">
+                <button type="button" class="board-reopen-pill" id="btn-reopen-board" title="重新展开左侧交互式板书">
+                  <span class="board-reopen-dot" aria-hidden="true"></span>
+                  <span id="board-reopen-text">重新展开交互式板书</span>
+                </button>
+              </div>
+
+              <div class="anchor-chip-bar hidden" id="anchor-chip-bar">
+                <span class="anchor-chip">
+                  <span class="anchor-chip-dot" aria-hidden="true"></span>
+                  <span id="anchor-chip-text">正在追问：Step 1</span>
+                  <button type="button" class="anchor-chip-x" id="btn-clear-anchor" title="取消单步聚焦" aria-label="取消单步聚焦">×</button>
+                </span>
+              </div>
+
+              <!-- 待发送图片预览条（支持粘贴截图 / 上传草稿） -->
+              <div class="upload-preview-bar hidden" id="upload-preview-bar">
+                <div class="upload-thumb-wrap">
+                  <img id="upload-preview-img" src="" alt="待发送图片预览" />
+                  <button type="button" class="upload-remove" id="btn-remove-upload" aria-label="移除图片">×</button>
+                </div>
+                <div class="upload-meta">
+                  <span class="upload-name" id="upload-filename">已附加图片</span>
+                  <div class="intent-toggle" role="group" aria-label="图片用途">
+                    <button type="button" class="intent-pill is-active" data-intent="sketch">草稿纠错</button>
+                    <button type="button" class="intent-pill" data-intent="problem">原题制板书</button>
+                  </div>
+                </div>
+              </div>
+
+              <form class="composer-box" id="composer-form">
+                <textarea
+                  id="composer-input"
+                  rows="2"
+                  placeholder="要题、发题制板书、更新已学进度，或 Ctrl+V 粘贴手写草稿纸……（Enter 发送）"
+                ></textarea>
+
+                <div class="composer-bar">
+                  <div class="composer-tools">
+                    <label class="c-tool-btn" title="上传题目截图或手写草稿纸">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
+                      </svg>
+                      <span>上传题图 / 草稿</span>
+                      <input type="file" id="input-file" accept="image/*" hidden />
+                    </label>
+                  </div>
+
+                  <button type="submit" class="btn-send" id="btn-send" aria-label="发送">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 19V5M5 12l7-7 7 7"></path>
+                    </svg>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 2：可视化错点地图 -->
+      <section id="view-map" class="view" aria-label="错点地图">
+        <header class="map-topbar">
+          <div>
+            <h1 class="map-title">错点地图</h1>
+            <p class="map-summary" id="map-summary"></p>
+          </div>
+          <div class="map-filters" id="map-filters" role="group" aria-label="按状态筛选">
+            <button type="button" class="filter-pill is-active" data-filter="all">全部</button>
+            <button type="button" class="filter-pill" data-filter="red">急诊</button>
+            <button type="button" class="filter-pill" data-filter="amber">扫雷</button>
+            <button type="button" class="filter-pill" data-filter="green">已打通</button>
+            <button type="button" class="filter-pill" data-filter="cold">未满3题</button>
+          </div>
+        </header>
+
+        <div class="map-workspace">
+          <div class="map-canvas" id="map-canvas"></div>
+          <aside class="map-detail" id="map-detail" aria-label="节点诊断详情"></aside>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 静态二级结论速览弹窗 -->
+  <div class="modal-backdrop hidden" id="modal-note" role="dialog" aria-modal="true" aria-labelledby="modal-note-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="modal-note-title">课堂二级结论</h2>
+        <button type="button" class="btn-icon-close" data-close="modal-note" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body" id="modal-note-body"></div>
+    </div>
+  </div>
+
+  <!-- 设置弹窗（自填 API / 前置性格提示词 / 深色模式） -->
+  <div class="modal-backdrop hidden" id="modal-settings" role="dialog" aria-modal="true" aria-labelledby="modal-settings-title">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h2 id="modal-settings-title">系统设置</h2>
+        <button type="button" class="btn-icon-close" data-close="modal-settings" aria-label="关闭">×</button>
+      </div>
+      <form class="modal-body" id="settings-form" autocomplete="off" novalidate>
+        <div class="settings-section">
+          <div class="settings-section-title">外观主题</div>
+          <div class="theme-switch-row" role="group" aria-label="外观主题">
+            <button type="button" class="theme-option is-active" data-theme-choice="light">浅色 · 冰川毛玻璃</button>
+            <button type="button" class="theme-option" data-theme-choice="dark">深色 · 暗夜冰川</button>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">模型 API 配置（OpenAI 兼容，保存后立即热生效）</div>
+          <div class="form-field">
+            <label for="cfg-base-url">API Base URL</label>
+            <input type="text" id="cfg-base-url" autocomplete="url" placeholder="例如 http://127.0.0.1:3425/v1" />
+          </div>
+          <div class="form-field">
+            <label for="cfg-api-key">API Key</label>
+            <div class="input-with-btn">
+              <input type="password" id="cfg-api-key" autocomplete="new-password" placeholder="输入你的 API Key（本地 Magpie 可填任意非空值）" />
+              <button type="button" class="btn-inline-toggle" id="btn-toggle-key-vis">显示</button>
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="cfg-model">模型名称（可从下拉列表选择或直接输入）</label>
+            <div class="input-with-btn">
+              <input type="text" id="cfg-model" list="cfg-model-datalist" placeholder="例如 auto/deepseek-v4.1-flash" />
+              <button type="button" class="btn-inline-toggle" id="btn-fetch-models">获取模型</button>
+            </div>
+            <datalist id="cfg-model-datalist"></datalist>
+            <select id="cfg-model-select" class="model-select" aria-label="可用模型列表">
+              <option value="">点击「获取模型」加载可用模型列表...</option>
+            </select>
+            <span class="field-hint" id="model-list-status"></span>
+          </div>
+          <div class="settings-test-row">
+            <button type="button" class="btn-secondary" id="btn-test-api">测试连接</button>
+            <span class="settings-status" id="api-test-status"></span>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="reasoning-head">
+            <div class="settings-section-title">思考强度（Reasoning Effort）</div>
+            <span class="reasoning-badge" id="reasoning-badge">中 · 均衡推理</span>
+          </div>
+          <div class="codex-slider-wrap" id="codex-reasoning-slider">
+            <div class="codex-slider-track">
+              <div class="codex-slider-fill" id="reasoning-slider-fill"></div>
+              <div class="codex-slider-stops" aria-hidden="true">
+                <span class="codex-stop" data-idx="0"></span>
+                <span class="codex-stop" data-idx="1"></span>
+                <span class="codex-stop" data-idx="2"></span>
+                <span class="codex-stop" data-idx="3"></span>
+                <span class="codex-stop" data-idx="4"></span>
+              </div>
+              <input
+                type="range"
+                id="cfg-reasoning-effort"
+                class="codex-range-input"
+                min="0"
+                max="4"
+                step="1"
+                value="2"
+                aria-label="思考强度"
+              />
+            </div>
+            <div class="codex-slider-labels" role="group" aria-label="选择思考强度档位">
+              <button type="button" class="codex-label-btn" data-effort-idx="0">关闭</button>
+              <button type="button" class="codex-label-btn" data-effort-idx="1">低</button>
+              <button type="button" class="codex-label-btn is-active" data-effort-idx="2">中</button>
+              <button type="button" class="codex-label-btn" data-effort-idx="3">高</button>
+              <button type="button" class="codex-label-btn" data-effort-idx="4">极高</button>
+            </div>
+            <div class="reasoning-desc" id="reasoning-desc">均衡思考深度与响应速度，适合大多数考研真题拆解与日常答疑。</div>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">前置性格提示词（可选）</div>
+          <textarea
+            id="cfg-persona"
+            rows="3"
+            placeholder="例如：语气冷静毒舌但逻辑严谨，直指我的漏洞；或：像耐心学姐一样简短鼓励我。不会覆盖数学真值锚定与工具调用规则。"
+          ></textarea>
+        </div>
+
+        <div class="modal-foot-actions">
+          <button type="button" class="btn-secondary" data-close="modal-settings">取消</button>
+          <button type="submit" class="btn-primary" id="btn-save-settings">保存设置</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 资料导入弹窗（教材二级结论 / 套题题库） -->
+  <div class="modal-backdrop hidden" id="modal-import" role="dialog" aria-modal="true" aria-labelledby="modal-import-title">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h2 id="modal-import-title">导入教材 / 二级结论</h2>
+        <button type="button" class="btn-icon-close" data-close="modal-import" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="import-desc" id="import-desc"></p>
+
+        <label class="file-dropzone" id="import-dropzone">
+          <input type="file" id="import-file-input" hidden />
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="17 8 12 3 7 8"></polyline>
+            <line x1="12" y1="3" x2="12" y2="15"></line>
+          </svg>
+          <strong id="import-file-label">点击选择文件</strong>
+          <span id="import-file-hint">支持 .md / .txt / .pdf</span>
+        </label>
+
+        <div class="import-options" id="import-options-textbook">
+          <label class="checkbox-row">
+            <input type="checkbox" id="opt-auto-extract" checked />
+            <span>使用 AI 自动提炼为 4 字段《课堂二级结论》Markdown（已是标准格式则直接注入）</span>
+          </label>
+        </div>
+
+        <div class="import-options hidden" id="import-options-problemset">
+          <div class="form-field">
+            <label for="opt-default-node">默认归属题型节点</label>
+            <select id="opt-default-node">
+              <option value="limit-taylor">0/0型极限 · 泰勒阶数对齐</option>
+              <option value="equiv-trap">等价无穷小 · 边界陷阱</option>
+              <option value="limit-one-inf">1^∞型未定式 · 幂指转化</option>
+              <option value="limit-seq-monotone">数列极限 · 单调有界与夹逼</option>
+              <option value="limit-param-inv">含参极限与无穷小阶数</option>
+              <option value="lopital-basic">洛必达法则常规化简</option>
+              <option value="mvt-aux">微分中值定理 · 辅助函数</option>
+              <option value="deriv-def-piecewise">导数定义与分段点判导</option>
+              <option value="var-integral-limit">变限积分型极限（跨章综合）</option>
+              <option value="integral-symmetry">定积分区间再现与对称消元</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="opt-pdf-mode">PDF 切题方式</label>
+            <select id="opt-pdf-mode">
+              <option value="auto">自动（文字型按题号切分 / 扫描页整页转图）</option>
+              <option value="scan">调用桌面「家教」扫描套题多进程引擎切题</option>
+            </select>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="opt-auto-tag" checked />
+            <span>使用 AI 自动打前置知识点标签、归类节点并生成后台解析锚点</span>
+          </label>
+        </div>
+
+        <div class="import-result hidden" id="import-result"></div>
+
+        <div class="modal-foot-actions">
+          <button type="button" class="btn-secondary" data-close="modal-import">关闭</button>
+          <button type="button" class="btn-primary" id="btn-submit-import">开始导入</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <!-- 桌面端无边框窗口 8 方向边缘缩放热区 -->
+  <div class="win-resize-handle is-n" data-edge="n" aria-hidden="true"></div>
+  <div class="win-resize-handle is-s" data-edge="s" aria-hidden="true"></div>
+  <div class="win-resize-handle is-w" data-edge="w" aria-hidden="true"></div>
+  <div class="win-resize-handle is-e" data-edge="e" aria-hidden="true"></div>
+  <div class="win-resize-handle is-nw" data-edge="nw" aria-hidden="true"></div>
+  <div class="win-resize-handle is-ne" data-edge="ne" aria-hidden="true"></div>
+  <div class="win-resize-handle is-sw" data-edge="sw" aria-hidden="true"></div>
+  <div class="win-resize-handle is-se" data-edge="se" aria-hidden="true"></div>
+
+  <script src="/vendor/katex/katex.min.js"></script>
+  <script src="/vendor/katex/auto-render.min.js"></script>
+  <script src="/app.js?v=20261221k"></script>
+</body>
+</html>
