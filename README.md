@@ -1,40 +1,84 @@
 # 研数 AI · 考研数学极简定制 AI 学习系统
 
-个人定制的考研数学辅助学习系统，严格遵循 [方案.md](./方案.md) 设计理念：**0 RAG、低维护、白名单防超纲、真值锚定防幻觉、滑动窗口错点诊断**，并内置 **ReAct 多步 Agent 工具链** 与 **离线 KaTeX A4 可打印 PDF 出题引擎**。
+[![Release](https://img.shields.io/github/v/release/ht-64x/kaoyanpartner?label=Windows%20EXE)](https://github.com/ht-64x/kaoyanpartner/releases/latest)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab)](#从源码运行)
+[![FastAPI](https://img.shields.io/badge/FastAPI-SQLite-009688)](#架构与目录结构)
+
+小而精、极度定制化的考研数学个人备考辅助系统，严格落实 [方案.md](./方案.md) 的核心理念：**0 RAG、低维护、白名单防超纲、真值锚定防幻觉、滑动窗口错点诊断**，现已升级为 **Windows 单文件独立桌面客户端 + 20 项全权限 ReAct Agent 管家 + Codex 风格思考强度滑块 + 离线 KaTeX A4 可打印 PDF 引擎**。
 
 ---
 
-## 核心特性
+## 快速体验（Windows 免配置直装）
 
-- **严格防超纲出题**：按题目的全部前置知识点标签与个人「已学白名单」做硬约束过滤，白名单通过自然语言对话维护。
-- **0-RAG 课堂二级结论动态注入**：教材/笔记以结构化 Markdown（`结论名称 / 触发特征 / 核心公式 / 典型反例`）存储在 `data/notes/`，答疑与制板书时自动按多标签拼装 1–3 份章节笔记注入上下文。
-- **苏格拉底防错协议与交互式板书**：5 块 XML 强隔离 + 三态路由（破题 3 行引导 / 分步板书骨架 / 单步追问手术刀），自带 2 轮卡壳逃生阀与手写草稿纸三段识读（`【定位】/【病因】/【微推】`）。
-- **ReAct 多步 Agent（11 个真实工具）**：支持在对话中真实执行记录错题、查询错点地图、抽题、生成同构微调题、导出可打印 A4 PDF、搜索题库、查笔记、更新白名单、录入新题与数据库备份，绝不口头捏造已执行。
-- **可打印 A4 考研数学 PDF 导出**：使用本地离线 KaTeX + 本机 Edge/Chrome 无头打印，支持 `刷题练习卷`（含演算留白）、`专题讲义版`（含二级结论速览）、`无标签混编小测`（隐藏来源与标签），末尾可独立分页附《参考答案与老师原版解析》。
-- **实时滑动窗口错点地图**：每个固定题型节点仅统计最近 5 次有效做题记录（`pure careless` 纯粗心拦截不扣分，有效样本 `<3` 题冷启动保护），四态分流：`急诊（红） / 扫雷（黄） / 已打通（绿） / 未满3题（灰）`。
-- **内置设置中心**：左下角「设置」支持**自填任意 OpenAI 兼容 API**（Base URL / API Key / 模型名 + 一键测试连接）、**前置性格提示词**与**浅色/深色（暗夜冰川毛玻璃）模式切换**，保存后立即热生效无需重启。
-- **极简资料导入入口**：首页直接提供 **「导入教材 / 二级结论」** 与 **「导入套题 / 习题册」** 两个按钮，一键选文件导入。
-- **100% 离线数学公式渲染**：内置本地打包 KaTeX（`frontend/vendor/katex/`）。
+1. 前往 **[GitHub Releases (v1.0.0)](https://github.com/ht-64x/kaoyanpartner/releases/latest)** 下载单文件桌面程序 **`研数AI.exe`**（附件直链 `AI.exe`，约 99 MB）。
+2. 将 EXE 放到任意独立文件夹（建议放云盘同步目录方便自动备份），双击直接运行：
+   - 弹出无边框一体化独立桌面窗口（基于 Windows WebView2，无黑框、内置单实例防多开冲突）；
+   - 首次启动自动将内置示例笔记与题库初始化到同级 `data/` 目录。
+3. 点击左下角 **「设置」**，填写任意 OpenAI 兼容 API（Base URL / API Key / 模型名，或直接连接本地 Magpie）并按需滑动调节 **「思考强度」**，保存即刻热生效。
 
 ---
 
-## 快速开始
+## 设计初衷与三大痛点解法（基于 `方案.md`）
+
+| 备考痛点 | 本系统解法 |
+| :--- | :--- |
+| **网课进度与习题册不匹配，容易刷到超纲题** | 绑定本地题库 + 细粒度**前置知识点多标签** + 自然语言维护个人「已学白名单」；仅当一道题的全部前置标签均在白名单内才允许被抽中，彻底防超纲。 |
+| **AI 讲题啰嗦、易幻觉、脱离老师课堂体系** | **0 RAG 静态《课堂二级结论》Markdown**（按多标签动态拼装 1–3 份跨章笔记）+ **后台官方解析真值锚定** + **5 块 XML 强隔离**；三态路由（破题 3 行引导 / 分步板书骨架 / 单步追问手术刀）+ **2 轮卡壳逃生阀** + 手写草稿纸三段识读（`【定位】/【病因】/【微推】`）。 |
+| **错题本流于抄题背答案，看不清真实薄弱点** | 以细分题型树节点为诊断单位，**仅统计最近 5 次有效做题记录**（纯粗心 1 秒拦截不扣分、`<3` 题冷启动保护），四态分流（`急诊红 / 扫雷黄 / 已打通绿 / 未满3题灰`）；原题余量 `≤ 1` 时自动触发 **AI 同构微调**补题破除背答案假象。 |
+
+---
+
+## 核心功能一览
+
+- **极简两栏布局（唯一讲述 AI）**：左侧仅保留「AI 对话」与「错点地图」两栏及完整历史对话持久化，支持任意拖动调节板书与对话区比例。
+- **交互式板书 & 随时重开**：
+  - 点击题卡、上传题图或直接对话即可在左侧生成 3–4 步交互式板书（`破题 3 行引导` / `老师原版解析`按需懒加载）；
+  - 点选某一步自动聚焦单步上下文隔离追问；收起板书后保留底部 **「重新展开板书」** 快捷条，且历史消息内持久化板书卡片，切换会话或重启随时一键重开。
+- **全权限 ReAct Agent 管家（20 项真实工具 + 界面实时联动）**：
+  - 支持直接通过自然语言执行软件内所有读写与界面控制操作（绝不口头敷衍）：
+    - **错题与诊断**：记录错题/纯粗心拦截（`record_attempt`）、**清理/删除/清空全部或单节点错题**（`delete_or_clear_attempts`，全清前自动备份）、查询错点地图（`get_map_status`）、增删改题型节点（`manage_knowledge_nodes`）。
+    - **出题、题库与板书**：白名单抽题/无标签混编小测（`draw_problems`）、AI 同构微调（`generate_isomorphic_problem`）、搜题（`search_problems`）、录入新题（`add_custom_problem`）、编辑/删题/刷新板书缓存（`manage_problems`）、生成板书（`build_board_skeleton`）。
+    - **笔记与进度**：查阅与增删改 0-RAG 静态《课堂二级结论》笔记（`lookup_notes` / `manage_notes`）、增删已学白名单（`update_whitelist`）。
+    - **软件设置与界面控制**：读取并**热修改软件设置**（`get_app_settings` / `update_app_settings`：深浅色主题、思考强度、前置性格提示词、模型与 API）、**直接操控软件界面**（`control_app_ui`：切换视图、开关板书、调分栏比例、弹窗）。
+    - **PDF、会话与备份**：导出可打印 A4 PDF 练习卷/讲义/混编小测（`export_pdf_worksheet`）、管理已导出 PDF（`manage_exports`）、管理/重命名/清理历史对话（`manage_sessions`）、SQLite 手动快照备份（`backup_database`）。
+- **Codex 风格「思考强度」滑动条**：
+  - 设置中心内置 5 档平滑滑块：**`关闭` / `低` / `中` / `高` / `极高`**（`off / low / medium / high / xhigh`）；
+  - 后端自动透传 `reasoning_effort` 并在高/极高档位适当放宽输出预算与超时；上游模型不支持 `xhigh` 或不支持该参数时自动平滑降级，零报错兼容所有 OpenAI 协议接口。
+- **离线 KaTeX 渲染 & A4 可打印 PDF**：内置本地 KaTeX 字体与脚本，结合本机 Edge/Chrome 无头静默打印（无黑框、不阻塞界面），支持刷题留白、二级结论速览与独立分页答案解析。
+- **零门槛资料导入**：左下角一键导入 `.md / .txt / .pdf` 教材笔记（自动提炼 4 字段静态 Markdown）与 `.pdf / .jsonl / .zip` 套题习题册（支持对接本地扫描切题包与 AI 自动打标）。
+
+---
+
+## 常用对话指令示例
+
+直接在「AI 对话」输入框发送即可触发对应工具并实时联动界面：
+
+- **记录 / 清理错题**：「帮我把这道题加入错点地图，我卡在泰勒展开阶数没对齐」「把刚才那条错题删掉」「清空全部错题重置错点地图」
+- **修改软件设置与操控界面**：「切换成深色模式」「把思考强度调到极高」「把性格提示词改成简洁毒舌的学长」「帮我打开错点地图」
+- **白名单抽题与混编小测**：「给我出 2 道泰勒展开求 0/0 型极限的题」「按我当前的薄弱错点出 2 道练习」「给我出 3 道无标签混编小测」
+- **导出 A4 可打印 PDF**：「查一下我的薄弱错点，再出 4 道题导出可打印 PDF（附答案解析）」「整理成带二级结论的专题讲义 PDF」
+- **维护白名单与笔记**：「我刚学完定积分区间再现，加入白名单」「把这条洛必达使用前提写进二级结论笔记」
+- **手写草稿纠错**：直接 `Ctrl+V` 粘贴截图/草稿纸，选择 `草稿纠错` 或 `原题制板书` 发送。
+
+---
+
+## 从源码运行
 
 ### 1. 环境准备
 
 - Python 3.10+（推荐 `uv` 管理 `.venv`）
-- Microsoft Edge 或 Google Chrome（用于导出可打印 A4 PDF）
-- 本地 Magpie（默认 `http://127.0.0.1:3425/v1`）或任意 OpenAI 兼容大模型 API
+- Microsoft Edge 或 Google Chrome（用于无头导出可打印 A4 PDF）
+- 任意 OpenAI 兼容大模型 API（支持多模态视觉与 Tool Calling）或本地 Magpie 服务
 
 ```powershell
-# 首次创建虚拟环境并安装依赖
+# 创建虚拟环境并安装依赖
 uv venv .venv
 uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 ```
 
 ### 2. 配置环境变量（可选）
 
-复制 `.env.example` 为 `.env`（默认已配置好本地 Magpie `auto/deepseek-v4.1-flash`）：
+复制 `.env.example` 为 `.env`（也可启动后直接在软件左下角「设置」中可视化配置，配置保存于 `data/user_settings.json`）：
 
 ```env
 LLM_BASE_URL=http://127.0.0.1:3425/v1
@@ -42,124 +86,61 @@ LLM_API_KEY=magpie-local
 LLM_MODEL=auto/deepseek-v4.1-flash
 LLM_TIMEOUT=90
 DATA_DIR=./data
-JIAJIAO_DIR=C:\Users\lenovo\Desktop\家教
-JIAJIAO_PYTHON=python
 APP_HOST=127.0.0.1
 APP_PORT=8000
 ```
 
-> 启动后也可以直接在网页左下角 **「设置」** 中随时修改 API、前置性格提示词和深色模式，配置保存在 `data/user_settings.json`（已加入 `.gitignore`，不会误提交 API Key）。
-
-### 3. 一键启动
-
-双击运行 **`start.bat`**，或在 PowerShell 中执行：
+### 3. 启动 Web 服务或打包桌面 EXE
 
 ```powershell
+# 方式一：本地浏览器模式（http://127.0.0.1:8000）
 .\start.ps1
-```
 
-启动后浏览器访问：`http://127.0.0.1:8000`
-
-### 4. 单文件独立桌面程序（`.exe`）封装
-
-已提供打包脚本 [build_exe.ps1](./build_exe.ps1) 与桌面启动器 [launcher.py](./launcher.py)，基于 `pywebview` + Windows 内置 Edge WebView2 封装为**单个独立桌面窗口程序**（无浏览器标签页、无黑色控制台窗口）：
-
-```powershell
-# 一键打包生成单个独立桌面可执行文件（dist\研数AI.exe）
+# 方式二：打包 Windows 单文件独立桌面程序（输出 dist\研数AI.exe）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build_exe.ps1
 ```
 
-双击 **`dist\研数AI.exe`** 即可开箱即用：
-- 直接弹出独立原生桌面窗口（`研数 AI · 考研数学定制学习系统`），不打开浏览器、不弹黑框；
-- 自动在本地寻找空闲端口运行内置引擎（默认从 `18321` 起顺延，不占用常用端口）；
-- 首次运行自动把内置初始笔记与题库复制到同级 **`data/`** 目录（方便备份或云盘同步），运行日志写入 `data/app.log`；
-- 导出的 PDF 点击「预览 / 打印」直接调用系统默认 PDF 阅读器打开，点击「打开位置」在资源管理器中定位文件；
-- 关闭桌面窗口即可干净退出内置服务。
-
 ---
 
-## 导入教材与套题
-
-严格按 [方案.md](./方案.md) 划分两类资料职责：
-
-### 1. 教材 / 课堂二级结论 → 0-RAG 静态注入（`data/notes/`）
-
-点击首页 **「导入教材 / 二级结论」**，选择 `.md` / `.txt` / `.pdf` 文件：
-- 若为标准 4 字段 Markdown（含 `## note-xxx | 标题`），直接落盘注入；
-- 若为普通教材/讲义文字或文字型 PDF，勾选「AI 自动提炼」即可自动整理为标准 4 字段笔记写入 `data/notes/user_*.md`，下次答疑、制板书或导出讲义 PDF 时立即生效。
-
-### 2. 套题 / 习题册 → 本地题库源资料（`data/kaoyan.db`）
-
-点击首页 **「导入套题 / 习题册」**，选择 `.pdf` / `.jsonl` / `.zip` 文件：
-- `.jsonl`：直接按标准格式幂等写入 `problems` 表；
-- `.zip`：支持桌面「家教」扫描引擎产出的 `scan_bundle_v1` 包（自动复制题图并可选 AI 自动打标与补全后台解析）；
-- `.pdf`：默认文字型 PDF 按题号切分、扫描页整页转图；也可切换为调用桌面「家教」扫描套题多进程引擎切题。
-
-### 3. 命令行对接桌面「家教」PDF 切题工作流（只读复用）
-
-```powershell
-# 导入家教扫描引擎生成的 scan_bundle_v1 zip 包
-.venv\Scripts\python.exe -m backend.tiku_bridge from-bundle --bundle "路径\bundle_xxx.zip" --prefix wzx-ch01 --auto-tag --import-db
-
-# 直接调用桌面「家教」扫描引擎切一本考研数学 PDF 并入库
-.venv\Scripts\python.exe -m backend.tiku_bridge ingest-pdf --pdf "路径\严选题.pdf" --prefix wzx-ch01 --mode scan --auto-tag
-```
-
----
-
-## 常用对话指令示例（Agent）
-
-直接在 `AI 对话` 输入框发送：
-
-- **记错题 / 同步状态**：「帮我把这道题加入错点地图，我卡在泰勒展开阶数没对齐」「这题我纯粗心算错了」
-- **按白名单出题**：「给我出 2 道泰勒展开求 0/0 型极限的题」「按我当前的薄弱错点出 2 道练习」
-- **脱拐杖混编小测**：「给我出 3 道无标签混编小测」
-- **导出可打印 A4 PDF**：
-  - 「查一下我的薄弱错点，再帮我出 4 道题生成可打印 PDF（附答案解析）」
-  - 「给我出一份 5 道题的无标签混编小测 PDF」
-  - 「把刚才这几道题整理成带课堂二级结论的专题讲义 PDF」
-- **维护已学白名单**：「我刚学完定积分区间再现，加入白名单」
-- **直拍手写草稿纠错**：直接 `Ctrl+V` 粘贴截图/草稿纸，或点左下角「上传题图 / 草稿」，切换 `草稿纠错` / `原题制板书` 后发送。
-- **备份数据库**：「帮我备份一下数据库」
-
----
-
-## 目录结构
+## 架构与目录结构
 
 ```text
 kaoyanpartner/
-├── 方案.md                    # 原始需求与架构蓝图
+├── 方案.md                    # 原始需求基线与防错协议设计文档
 ├── README.md                  # 项目说明文档
-├── .env / .env.example        # 环境变量与模型默认配置
-├── requirements.txt           # Python 依赖
-├── start.bat / start.ps1      # Windows 一键启动脚本
-├── data/                      # ★ 建议放云盘同步目录或定期备份
-│   ├── kaoyan.db              # SQLite 主库
-│   ├── user_settings.json     # 前端设置中心持久化（不入库）
-│   ├── notes/                 # 0-RAG 静态《课堂二级结论》Markdown
-│   ├── imports/               # 题库 JSONL 文件
-│   ├── images/                # problems/ 题图 & sketches/ 草稿图
-│   ├── exports/               # 生成的可打印 A4 PDF
+├── launcher.py                # pywebview 无边框桌面端启动器（单实例 + DPI 适配）
+├── build_exe.ps1              # PyInstaller 单文件 EXE 打包脚本
+├── start.bat / start.ps1      # 本地 Web 模式一键启动脚本
+├── pytest.ini                 # Pytest 配置
+├── requirements.txt           # Python 依赖清单
+├── assets/app.ico             # 桌面应用图标
+├── data/                      # ★ 本地数据目录（建议云盘同步或定期备份）
+│   ├── kaoyan.db              # SQLite 主库（题库 / 错点记录 / 会话持久化）
+│   ├── user_settings.json     # 运行时设置（API / 思考强度 / 主题 / 性格）
+│   ├── notes/                 # 0-RAG 静态《课堂二级结论》Markdown 笔记
+│   ├── imports/               # 题库 JSONL 导入文件
+│   ├── images/                # problems/ 题图 & sketches/ 手写草稿图
+│   ├── exports/               # 导出的 A4 可打印 PDF
 │   └── backups/               # 每日自动 SQLite 快照备份
 ├── backend/
-│   ├── config.py              # 路径与环境配置
-│   ├── user_settings.py       # 运行时设置热加载与持久化
-│   ├── db.py                  # SQLite 建表、滑动窗口算法与白名单查询
-│   ├── importer.py            # 固定题型树与 JSONL 导入 CLI
-│   ├── notes_loader.py        # 0-RAG 多标签笔记动态拼装
-│   ├── tiku_bridge.py         # 桌面「家教」切题流只读桥接器
-│   ├── material_importer.py   # 首页教材 / 套题文件导入引擎
+│   ├── config.py              # 路径、冻结态资源定位与环境配置
+│   ├── user_settings.py       # 运行时设置热加载与原子持久化
+│   ├── db.py                  # SQLite 建表、滑动窗口算法与完整 CRUD
+│   ├── importer.py            # 固定题型树、动态节点兼容与 JSONL 导入 CLI
+│   ├── notes_loader.py        # 0-RAG 多标签笔记拼装与增删改写
+│   ├── tiku_bridge.py         # 扫描切题包异步解析与桥接器
+│   ├── material_importer.py   # 教材笔记与套题文件导入引擎
 │   ├── pdf_exporter.py        # 离线 KaTeX + Edge 无头打印 A4 PDF 引擎
-│   ├── llm_client.py          # OpenAI 兼容多模态/JSON/Tools 客户端
-│   ├── prompts.py             # XML 隔离、三态协议与前置性格注入
-│   ├── agent.py               # ReAct 多步 Agent 编排与 11 个工具
-│   └── main.py                # FastAPI 入口与静态托管
+│   ├── llm_client.py          # OpenAI 兼容客户端（多模态 / JSON 修复 / reasoning_effort 降级）
+│   ├── prompts.py             # XML 隔离、三态讲题协议、全权限 Agent 路由提示词
+│   ├── agent.py               # ReAct 多步编排与 20 个全权限工具实现
+│   └── main.py                # FastAPI 路由与静态资源托管
 ├── frontend/
-│   ├── index.html             # 极简两栏界面 + 设置与导入弹窗
-│   ├── styles.css             # 浅色/深色「冰川毛玻璃」主题系统
-│   ├── app.js                 # 前端交互、KaTeX 渲染、导入与设置对接
-│   └── vendor/katex/          # 离线 KaTeX JS/CSS 与 60 个字体文件
-└── tests/                     # 单元、桥接、PDF、设置、导入与 E2E 测试
+│   ├── index.html             # 极简两栏界面、Codex 思考强度滑块与设置/导入弹窗
+│   ├── styles.css             # 浅色/深色「冰川毛玻璃」视觉系统与桌面标题栏样式
+│   ├── app.js                 # 前端状态管理、KaTeX 渲染、板书重开与 Agent UI 联动
+│   └── vendor/katex/          # 离线 KaTeX JS/CSS 与完整字体包
+└── tests/                     # 单元、全权限工具、回归、桥接、PDF 与 E2E 测试
 ```
 
 ---
@@ -168,35 +149,31 @@ kaoyanpartner/
 
 | 方法与路径 | 说明 |
 | :--- | :--- |
-| `POST /api/chat` | 唯一讲述 AI / ReAct Agent 统一入口 |
+| `POST /api/chat` | 唯一讲述 AI / 全权限 ReAct Agent 统一入口 |
 | `POST /api/problems/{id}/board` | 获取或生成 `MODE_SKELETON` 交互式板书（缓存） |
 | `POST /api/problems/{id}/hint` | 触发 `MODE_HINT`（≤3 行破题引导，不剧透） |
 | `GET /api/problems/{id}/official` | 点击「老师原版解析」时按需懒加载真值解析 |
 | `POST /api/problems/{id}/suggest-review` | AI 自动归因预填（用于 10 秒入库确认） |
-| `POST /api/attempts` | 提交做题结果（`ok / warn / bad / careless`） |
-| `POST /api/attempts/reset` | 先自动备份，再清空错点地图记录 |
-| `GET /api/map` | 错点地图实时统计与节点详情 |
+| `POST /api/attempts` / `POST /api/attempts/reset` | 提交做题结果 / 备份并清空错点地图记录 |
+| `GET /api/map` / `GET /api/nodes` | 错点地图实时统计与全量知识点节点枚举 |
 | `GET /api/notes/{note_id}` | 读取单条静态二级结论详情 |
-| `GET /api/exports` / `GET /api/exports/{filename}` | 列出、预览（`?inline=1`）或下载导出的 A4 PDF |
-| `GET /api/settings` / `PUT /api/settings` | 读取与保存运行时设置（API / 性格 / 主题） |
-| `POST /api/settings/test` | 测试 API Base URL / Key / Model 联通性 |
-| `POST /api/import/textbook` | 上传教材/笔记并注入 `data/notes/` |
-| `POST /api/import/problem-set` | 上传套题/习题册并入库 `kaoyan.db` |
+| `GET /api/sessions` / `GET /api/sessions/{id}` / `DELETE /api/sessions/{id}` | 历史对话列表、恢复（含板书上下文）与删除 |
+| `GET /api/exports` / `GET /api/exports/{filename}` / `POST .../open` / `POST .../reveal` | 列出、预览/下载、系统打开与定位导出的 PDF |
+| `GET /api/settings` / `PUT /api/settings` / `POST /api/settings/models` / `POST /api/settings/test` | 运行时设置读写（含思考强度）、拉取模型列表与联通测试 |
+| `POST /api/import/textbook` / `POST /api/import/problem-set` | 上传导入教材笔记与套题习题册 |
 | `POST /api/upload` / `POST /api/backup` / `GET /api/health` | 图片上传、数据库手动快照备份、健康检查 |
 
 ---
 
-## 常用维护与测试
+## 测试与维护
 
 ```powershell
-# 运行全套自动化测试
-.venv\Scripts\python.exe -m pytest -v
+# 运行离线单元、回归与全权限工具测试
+.venv\Scripts\pytest.exe -v tests\test_agent_full_power.py tests\test_bugfix_regressions.py tests\test_db_health.py tests\test_notes_and_prompts.py tests\test_tiku_bridge.py
 
-# 清空错点地图记录（重新开始统计）
+# 清空错点地图记录（也可直接在对话中让 AI 执行）
 .venv\Scripts\python.exe -m backend.importer --reset-attempts
 
-# 手动导入指定 JSONL 题库
+# 手动导入 JSONL 题库
 .venv\Scripts\python.exe -m backend.importer --jsonl data\imports\你的题库.jsonl
 ```
-
-**数据备份建议**：直接将 `data/` 放入云盘同步目录（SQLite 已采用 `DELETE` journal 短事务模式减少锁冲突）；服务每天首次启动也会自动使用 SQLite `backup` API 在 `data/backups/` 生成快照。
