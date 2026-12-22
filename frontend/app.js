@@ -142,6 +142,30 @@
     }
   }
 
+  function wrapBareLatex(segment) {
+    // 兜底修复模型在正文/goal 中漏写 $...$ 的裸 LaTeX 片段（按中文/全角标点边界切分，避免截断花括号或括号）
+    if (!segment || !segment.includes("\\")) return segment;
+    return segment.replace(
+      /[A-Za-z0-9\\{}()\[\]^_+\-*/=<>.,:|!' ]*\\[a-zA-Z]{2,}[A-Za-z0-9\\{}()\[\]^_+\-*/=<>.,:|!' ]*/g,
+      (raw) => {
+        const trimmed = raw.trim();
+        if (!trimmed || !/\\[a-zA-Z]{2,}/.test(trimmed)) return raw;
+        // 跳过 Windows 文件路径（如 C:\Users\...）或夹杂普通英文长句的文本
+        if (/[A-Za-z]:\\/.test(trimmed)) return raw;
+        const strippedCmds = trimmed.replace(/\\[a-zA-Z]+/g, "");
+        if (/[A-Za-z]{4,}\s+[A-Za-z]{3,}/.test(strippedCmds)) return raw;
+        const lead = raw.slice(0, raw.indexOf(trimmed));
+        const trail = raw.slice(raw.indexOf(trimmed) + trimmed.length);
+        // 剥离尾部不属于公式的英文句点/逗号/冒号（保持括弧配对）
+        const cleanEnd = trimmed.replace(/[.,;:]+$/, (p) => {
+          return p.length > 0 && !/[\}\)]$/.test(trimmed.slice(0, -p.length)) ? p : "";
+        });
+        const tailPunct = trimmed.slice(cleanEnd.length);
+        return `${lead}$${cleanEnd}$${tailPunct}${trail}`;
+      }
+    );
+  }
+
   function mdToSafeHtml(rawText) {
     const text = String(rawText || "").replace(/\r\n/g, "\n");
     const codeTokens = [];
@@ -159,9 +183,23 @@
       return `@@CODE_${idx}@@`;
     });
 
-    // 2. 保护 LaTeX 公式块，避免 Markdown 转换破坏 _ / * / \
+    // 2. 保护已有 LaTeX 公式块，避免 Markdown 转换破坏 _ / * / \
     protectedText = protectedText.replace(
       /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+(?<!\s)\$)/g,
+      (match) => {
+        const idx = mathTokens.length;
+        mathTokens.push(match);
+        return `@@MATH_${idx}@@`;
+      }
+    );
+
+    // 2.5 对尚未包裹 $...$ 的裸 LaTeX 片段按行安全补包（跳过已保护的 @@CODE/@@MATH 占位符）
+    protectedText = protectedText
+      .split(/(@@(?:CODE|MATH)_\d+@@)/g)
+      .map((part) => (/^@@(?:CODE|MATH)_\d+@@$/.test(part) ? part : wrapBareLatex(part)))
+      .join("");
+    protectedText = protectedText.replace(
+      /(\$(?!\s)(?:\\.|[^$\\\n])+(?<!\s)\$)/g,
       (match) => {
         const idx = mathTokens.length;
         mathTokens.push(match);
@@ -497,12 +535,33 @@
     $("board-iso-badge").classList.toggle("hidden", !prob.is_isomorphic);
 
     const stemEl = $("board-stem");
-    setRichMathContent(stemEl, prob.stem_md || "");
+    const stemText = String(prob.stem_md || "").trim();
+    const hasCleanText = stemText.length >= 6 && !stemText.includes("请查看题目截图");
+    setRichMathContent(stemEl, stemText);
     if (prob.stem_image) {
-      const img = document.createElement("img");
-      img.src = `/data/images/${prob.stem_image}`;
-      img.alt = "题目截图";
-      stemEl.appendChild(img);
+      if (!hasCleanText) {
+        const img = document.createElement("img");
+        img.src = `/data/images/${prob.stem_image}`;
+        img.alt = "题目截图";
+        stemEl.appendChild(img);
+      } else {
+        const toggleBtn = document.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.className = "board-ref-toggle";
+        toggleBtn.textContent = "查看原卷页面（核对原图）";
+        const refImg = document.createElement("img");
+        refImg.src = `/data/images/${prob.stem_image}`;
+        refImg.alt = "原卷页面参考";
+        refImg.className = "board-ref-img hidden";
+        refImg.loading = "lazy";
+        toggleBtn.addEventListener("click", () => {
+          const willShow = refImg.classList.contains("hidden");
+          refImg.classList.toggle("hidden", !willShow);
+          toggleBtn.textContent = willShow ? "收起原卷页面" : "查看原卷页面（核对原图）";
+        });
+        stemEl.appendChild(toggleBtn);
+        stemEl.appendChild(refImg);
+      }
     }
 
     const concWrap = $("board-conclusions");
@@ -514,6 +573,7 @@
       concWrap.querySelectorAll(".conc-pill").forEach((btn) => {
         btn.addEventListener("click", () => openNoteModal(btn.dataset.noteId));
       });
+      renderMathIn(concWrap);
     } else {
       concWrap.classList.add("hidden");
     }
@@ -839,8 +899,10 @@
 
             const stem = document.createElement("div");
             stem.className = "gen-prob-stem";
-            setRichMathContent(stem, p.stem_md || "");
-            if (p.stem_image) {
+            const pStemText = String(p.stem_md || "").trim();
+            const pHasText = pStemText.length >= 6 && !pStemText.includes("请查看题目截图");
+            setRichMathContent(stem, pStemText);
+            if (p.stem_image && !pHasText) {
               const img = document.createElement("img");
               img.src = `/data/images/${p.stem_image}`;
               img.alt = "题目截图";
@@ -1101,6 +1163,18 @@
             openSettingsModal();
           } else if (act.action === "open_import") {
             openImportModal(act.import_kind === "problemset" ? "problemset" : "textbook");
+          } else if (act.action === "toggle_hint") {
+            if (state.boardProblem) toggleHint();
+          } else if (act.action === "toggle_official") {
+            if (state.boardProblem) toggleOfficial();
+          } else if (act.action === "focus_step" && act.step_id) {
+            if (state.boardProblem) {
+              state.activeStepId = act.step_id;
+              syncActiveStepCards();
+              renderAnchorChip();
+            }
+          } else if (act.action === "close_modals") {
+            document.querySelectorAll(".modal-backdrop").forEach((bd) => closeModal(bd));
           }
         });
       }
@@ -1659,25 +1733,6 @@
   // =====================================================
   // 教材 / 套题导入弹窗
   // =====================================================
-  async function syncImportNodeOptions() {
-    const sel = $("opt-default-node");
-    if (!sel) return;
-    try {
-      const data = await apiFetch("/api/nodes");
-      const nodes = data.nodes || [];
-      if (nodes.length === 0) return;
-      const prev = sel.value;
-      sel.innerHTML = nodes
-        .map((n) => `<option value="${escapeHtml(n.id)}">${escapeHtml(n.name)}（${escapeHtml(n.chapter_label || "")}）</option>`)
-        .join("");
-      if (prev && nodes.some((n) => n.id === prev)) {
-        sel.value = prev;
-      }
-    } catch (_e) {
-      // 保留静态兜底选项
-    }
-  }
-
   function openImportModal(kind) {
     state.importKind = kind;
     state.importFile = null;
@@ -1693,7 +1748,7 @@
       $("import-desc").textContent = "按 0-RAG 架构保存为静态 Markdown 笔记（data/notes/），答疑、制板书与生成讲义 PDF 时会自动按标签动态注入。";
       $("import-file-input").setAttribute("accept", ".md,.txt,.pdf");
       $("import-file-label").textContent = "点击选择或拖拽教材/笔记文件";
-      $("import-file-hint").textContent = "支持 .md / .txt / .pdf";
+      $("import-file-hint").textContent = "支持 .md / .txt / .pdf（最大 2 GB）";
       $("import-options-textbook").classList.remove("hidden");
       $("import-options-problemset").classList.add("hidden");
     } else {
@@ -1701,12 +1756,76 @@
       $("import-desc").textContent = "作为出题源资料写入本地题库（data/kaoyan.db），支持直接对话抽题、无标签混编小测与导出可打印 A4 PDF。";
       $("import-file-input").setAttribute("accept", ".pdf,.jsonl,.zip");
       $("import-file-label").textContent = "点击选择或拖拽套题/习题册文件";
-      $("import-file-hint").textContent = "支持 .pdf / .jsonl / .zip（家教扫描包）";
+      $("import-file-hint").textContent = "支持 .pdf / .jsonl / .zip（家教扫描包，最大 2 GB）";
       $("import-options-textbook").classList.add("hidden");
       $("import-options-problemset").classList.remove("hidden");
-      syncImportNodeOptions();
     }
     openModal("modal-import");
+  }
+
+  function formatFileSize(bytes) {
+    const n = Number(bytes || 0);
+    if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+    return `${n} B`;
+  }
+
+  function getImportAllowedExts() {
+    return state.importKind === "textbook" ? [".md", ".txt", ".pdf"] : [".pdf", ".jsonl", ".zip"];
+  }
+
+  function extractDroppedFile(e) {
+    const dt = e && e.dataTransfer;
+    if (!dt) return null;
+    if (dt.files && dt.files.length > 0) return dt.files[0];
+    if (dt.items && dt.items.length > 0) {
+      for (let i = 0; i < dt.items.length; i += 1) {
+        const it = dt.items[i];
+        if (it && it.kind === "file") {
+          const f = it.getAsFile();
+          if (f) return f;
+        }
+      }
+    }
+    return null;
+  }
+
+  function isFileDragEvent(e) {
+    const dt = e && e.dataTransfer;
+    if (!dt) return false;
+    if (dt.types && Array.from(dt.types).some((t) => String(t).toLowerCase() === "files")) return true;
+    if (dt.files && dt.files.length > 0) return true;
+    return false;
+  }
+
+  function applySelectedImportFile(file) {
+    if (!file) {
+      state.importFile = null;
+      $("import-file-label").textContent =
+        state.importKind === "textbook" ? "点击选择或拖拽教材/笔记文件" : "点击选择或拖拽套题/习题册文件";
+      return false;
+    }
+    const name = String(file.name || "");
+    const dotIdx = name.lastIndexOf(".");
+    const ext = dotIdx >= 0 ? name.slice(dotIdx).toLowerCase() : "";
+    const allowed = getImportAllowedExts();
+    const resEl = $("import-result");
+    if (!allowed.includes(ext)) {
+      const msg = `不支持的文件格式：${ext || "未知"}，请使用 ${allowed.join(" / ")}`;
+      resEl.classList.remove("hidden");
+      resEl.classList.add("is-error");
+      resEl.textContent = msg;
+      showToast(msg);
+      return false;
+    }
+    state.importFile = file;
+    resEl.classList.add("hidden");
+    resEl.classList.remove("is-error");
+    resEl.innerHTML = "";
+    $("import-file-label").textContent = `${name}（${formatFileSize(file.size)}）`;
+    showToast(`已选择文件：${name}`);
+    return true;
   }
 
   async function submitImport() {
@@ -1722,30 +1841,51 @@
 
     const formData = new FormData();
     formData.append("file", state.importFile);
-    let endpoint = "/api/import/textbook";
+    formData.append("kind", state.importKind);
     if (state.importKind === "textbook") {
       formData.append("auto_extract", String($("opt-auto-extract").checked));
     } else {
-      endpoint = "/api/import/problem-set";
-      formData.append("default_node_id", $("opt-default-node").value);
       formData.append("pdf_mode", $("opt-pdf-mode").value);
       formData.append("auto_tag", String($("opt-auto-tag").checked));
     }
 
-    try {
-      const data = await apiFetch(endpoint, { method: "POST", body: formData });
+    const renderImportSuccess = (data) => {
+      const rateStr =
+        typeof data.success_rate === "number" && data.total_pages
+          ? `（共 ${data.total_pages} 页 · 成功率 ${data.success_rate}%${data.workers_used ? ` · ${data.workers_used} 核` : ""}）`
+          : "";
       if (state.importKind === "textbook") {
         const titles = (data.note_titles || []).slice(0, 5).map((t) => `《${t}》`).join("、");
-        resEl.innerHTML = `<strong>导入成功！</strong>已注入 <strong>${data.notes_added}</strong> 条二级结论笔记（总计 ${data.total_notes_count} 条）。<br/>文件：<code>${escapeHtml(data.saved_file)}</code>${titles ? `<br/>示例：${escapeHtml(titles)}` : ""}`;
+        resEl.innerHTML = `<strong>导入成功！</strong>已注入 <strong>${data.notes_added}</strong> 条二级结论笔记${escapeHtml(rateStr)}（总计 ${data.total_notes_count} 条）。<br/>文件：<code>${escapeHtml(data.saved_file)}</code>${titles ? `<br/>示例：${escapeHtml(titles)}` : ""}`;
         showToast(`教材二级结论已注入（+${data.notes_added} 条）`);
       } else {
         const warnHtml = data.warning ? `<br/><span class="muted-small">提示：${escapeHtml(data.warning)}</span>` : "";
-        resEl.innerHTML = `<strong>导入成功！</strong>已入库 <strong>${data.problems_imported}</strong> 道题目至本地题库。<br/>文件：<code>${escapeHtml(data.saved_file)}</code>${warnHtml}`;
-        showToast(`套题已入库（+${data.problems_imported} 题）`);
+        resEl.innerHTML = `<strong>导入成功！</strong>已入库 <strong>${data.problems_imported}</strong> 道题目/解析${escapeHtml(rateStr)}至本地题库。<br/>文件：<code>${escapeHtml(data.saved_file)}</code>${warnHtml}`;
+        showToast(`套题已入库（+${data.problems_imported} 条）`);
       }
       refreshRedBadgeSilent();
       if (state.activeView === "map") {
         loadAndRenderMap();
+      }
+    };
+
+    try {
+      const job = await apiFetch("/api/import/jobs", { method: "POST", body: formData });
+      const jobId = job.job_id;
+      while (true) {
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        const status = await apiFetch(`/api/import/jobs/${encodeURIComponent(jobId)}`);
+        const p = status.progress || {};
+        if (status.status === "running") {
+          const etaText = p.eta_s > 0 ? ` · 预计剩余 ${Math.round(p.eta_s)}s` : "";
+          resEl.textContent = p.message ? `${p.message}${etaText}` : "正在后台多核处理，请稍候...";
+          continue;
+        }
+        if (status.status === "error") {
+          throw new Error(status.error || "后台导入失败");
+        }
+        renderImportSuccess(status.result || {});
+        break;
       }
     } catch (err) {
       resEl.classList.add("is-error");
@@ -1867,29 +2007,71 @@
     $("btn-open-import-problemset").addEventListener("click", () => openImportModal("problemset"));
     $("import-file-input").addEventListener("change", (e) => {
       const f = e.target.files && e.target.files[0];
-      state.importFile = f || null;
-      $("import-file-label").textContent = f ? f.name : "点击选择或拖拽文件到此处";
+      applySelectedImportFile(f || null);
     });
+    const importModal = $("modal-import");
     const dropzone = $("import-dropzone");
-    ["dragenter", "dragover"].forEach((evtName) => {
-      dropzone.addEventListener(evtName, (e) => {
+    dropzone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        e.stopPropagation();
-        dropzone.classList.add("is-dragover");
-      });
+        $("import-file-input").click();
+      }
     });
-    ["dragleave", "drop"].forEach((evtName) => {
-      dropzone.addEventListener(evtName, (e) => {
+
+    // 全局阻止浏览器/WebView2 误打开拖入的本地文件导致整页跳转
+    window.addEventListener("dragover", (e) => {
+      if (isFileDragEvent(e)) {
         e.preventDefault();
-        e.stopPropagation();
+        if (e.dataTransfer) {
+          e.dataTransfer.dropEffect =
+            importModal && !importModal.classList.contains("hidden") ? "copy" : "none";
+        }
+      }
+    });
+    window.addEventListener("drop", (e) => {
+      if (isFileDragEvent(e)) {
+        e.preventDefault();
+        modalDragDepth = 0;
         dropzone.classList.remove("is-dragover");
-      });
+      }
     });
-    dropzone.addEventListener("drop", (e) => {
-      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-      if (!f) return;
-      state.importFile = f;
-      $("import-file-label").textContent = f.name;
+    window.addEventListener("dragend", () => {
+      modalDragDepth = 0;
+      dropzone.classList.remove("is-dragover");
+    });
+
+    // 在导入弹窗内任意位置拖放均可识别并高亮虚线框，杜绝子元素 dragleave 闪烁
+    let modalDragDepth = 0;
+    importModal.addEventListener("dragenter", (e) => {
+      if (!isFileDragEvent(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      modalDragDepth += 1;
+      dropzone.classList.add("is-dragover");
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    });
+    importModal.addEventListener("dragover", (e) => {
+      if (!isFileDragEvent(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dropzone.classList.add("is-dragover");
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    });
+    importModal.addEventListener("dragleave", (e) => {
+      if (!isFileDragEvent(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      modalDragDepth = Math.max(0, modalDragDepth - 1);
+      if (modalDragDepth === 0) dropzone.classList.remove("is-dragover");
+    });
+    importModal.addEventListener("drop", (e) => {
+      if (!isFileDragEvent(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      modalDragDepth = 0;
+      dropzone.classList.remove("is-dragover");
+      const f = extractDroppedFile(e);
+      if (f) applySelectedImportFile(f);
     });
     $("btn-submit-import").addEventListener("click", submitImport);
 

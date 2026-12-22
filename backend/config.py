@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,20 +41,9 @@ def _detect_browser_exe() -> str:
     return ""
 
 
-def _seed_frozen_data_if_empty(data_dir: Path) -> None:
-    """EXE 首次运行时，自动把内置 seed_data 中的初始笔记与题库复制到同级 data/ 目录。"""
-    if not IS_FROZEN:
-        return
-    seed_root = BUNDLE_DIR / "seed_data"
-    if not seed_root.exists():
-        return
-    for sub in ("notes", "imports"):
-        src = seed_root / sub
-        dst = data_dir / sub
-        if src.exists() and dst.exists() and not any(dst.iterdir()):
-            for fp in src.glob("*"):
-                if fp.is_file():
-                    shutil.copy2(fp, dst / fp.name)
+def _seed_frozen_data_if_empty(_data_dir: Path) -> None:
+    """EXE 不再内置任何个人/示例数据，所有教材、题库与笔记仅存放在本地 data/ 目录。"""
+    return
 
 
 @dataclass(frozen=True)
@@ -79,6 +67,7 @@ class Settings:
     edge_exe: str
     app_host: str
     app_port: int
+    max_import_mb: int = 2048
 
     def ensure_dirs(self) -> None:
         for folder in (
@@ -119,6 +108,7 @@ def load_settings() -> Settings:
         edge_exe=_detect_browser_exe(),
         app_host=os.getenv("APP_HOST", "127.0.0.1"),
         app_port=int(os.getenv("APP_PORT", "8000")),
+        max_import_mb=max(1, int(os.getenv("MAX_IMPORT_MB", "2048"))),
     )
     settings.ensure_dirs()
     return settings

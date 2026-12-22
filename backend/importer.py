@@ -208,7 +208,7 @@ def import_jsonl(jsonl_path: Path | str, db_path: Path | str | None = None) -> i
     if not path.exists():
         raise FileNotFoundError(f"JSONL 文件不存在: {path}")
     valid_nodes = {n["id"] for n in FIXED_NODES} | {n["id"] for n in list_nodes(db_path)}
-    count = 0
+    items_to_insert: list[dict[str, Any]] = []
     for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         line = raw.strip()
         if not line:
@@ -230,9 +230,13 @@ def import_jsonl(jsonl_path: Path | str, db_path: Path | str | None = None) -> i
             node_id = created["id"]
             item["node_id"] = node_id
             valid_nodes.add(node_id)
-        insert_problem(item, db_path=db_path, preserve_cache=True)
-        count += 1
-    return count
+        items_to_insert.append(item)
+
+    if items_to_insert:
+        with get_conn(db_path) as conn:
+            for item in items_to_insert:
+                insert_problem(item, db_path=db_path, preserve_cache=True, conn=conn)
+    return len(items_to_insert)
 
 
 def init_database(

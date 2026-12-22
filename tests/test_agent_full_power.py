@@ -185,3 +185,99 @@ def test_agent_full_tools_registered_and_ui_control_executes():
     )
     assert cfg_res["ok"] is True
     assert "reasoning_effort" in cfg_res
+
+
+def test_problem_only_hard_block_and_expanded_agent_tools():
+    from backend.agent import _execute_tool_call, _wants_problem_only, AGENT_TOOLS
+
+    tool_names = {t["function"]["name"] for t in AGENT_TOOLS}
+    for required in ("get_problem_detail", "list_knowledge_nodes", "get_system_overview", "control_app_ui"):
+        assert required in tool_names
+
+    assert _wants_problem_only("给我出 1 道极限题，只给题目不要板书不要答案") is True
+    assert _wants_problem_only("先别剧透解析和提示") is True
+    assert _wants_problem_only("帮我生成这道题的板书") is False
+
+    se = {
+        "problems": [],
+        "problem_only": True,
+        "blind_mode": False,
+        "board_problem": None,
+        "board_skeleton": None,
+        "matched_notes": [],
+        "pdf_exports": [],
+        "recorded_attempts": [],
+        "whitelist_tags": None,
+        "executed_tools": [],
+        "map_changed": False,
+        "red_count": None,
+        "settings_updated": None,
+        "ui_actions": [],
+        "sessions_changed": False,
+    }
+    blk_board = asyncio.run(
+        _execute_tool_call(
+            "build_board_skeleton",
+            {"problem_id": "wzx-ch01-01"},
+            session_id="test-po",
+            active_problem=None,
+            recent_problem_ids=[],
+            blind_mode_default=False,
+            side_effects=se,
+        )
+    )
+    assert blk_board["ok"] is False and blk_board.get("blocked") is True
+    assert se["board_skeleton"] is None
+
+    blk_open = asyncio.run(
+        _execute_tool_call(
+            "control_app_ui",
+            {"action": "open_board", "problem_id": "wzx-ch01-01"},
+            session_id="test-po",
+            active_problem=None,
+            recent_problem_ids=[],
+            blind_mode_default=False,
+            side_effects=se,
+        )
+    )
+    assert blk_open["ok"] is False and blk_open.get("blocked") is True
+
+    nodes_res = asyncio.run(
+        _execute_tool_call(
+            "list_knowledge_nodes",
+            {"keyword": "泰勒", "limit": 5},
+            session_id="test-po",
+            active_problem=None,
+            recent_problem_ids=[],
+            blind_mode_default=False,
+            side_effects=se,
+        )
+    )
+    assert nodes_res["ok"] is True and len(nodes_res["nodes"]) >= 1
+
+    ov_res = asyncio.run(
+        _execute_tool_call(
+            "get_system_overview",
+            {},
+            session_id="test-po",
+            active_problem=None,
+            recent_problem_ids=[],
+            blind_mode_default=False,
+            side_effects=se,
+        )
+    )
+    assert ov_res["ok"] is True and "problems_total" in ov_res and "notes_total" in ov_res
+
+    det_res = asyncio.run(
+        _execute_tool_call(
+            "get_problem_detail",
+            {"problem_id": "wzx-ch01-01", "include_official": True},
+            session_id="test-po",
+            active_problem=None,
+            recent_problem_ids=[],
+            blind_mode_default=False,
+            side_effects=se,
+        )
+    )
+    assert det_res["ok"] is True
+    assert "official_solution_md" not in det_res  # blocked under problem_only!

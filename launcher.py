@@ -634,10 +634,31 @@ def main() -> None:
         )
         api._attach(window)
 
+        def _ensure_external_drop() -> None:
+            try:
+                gui_obj = getattr(window, "gui", None)
+                bv = getattr(gui_obj, "BrowserView", None)
+                instances = getattr(bv, "instances", {}) if bv is not None else {}
+                inst = instances.get(getattr(window, "uid", None))
+                wv_ctrl = getattr(inst, "webview", None) if inst is not None else None
+                if wv_ctrl is None:
+                    form = getattr(window, "native", None)
+                    if form is not None:
+                        for ctrl in form.Controls:
+                            if hasattr(ctrl, "AllowExternalDrop"):
+                                wv_ctrl = ctrl
+                                break
+                if wv_ctrl is not None and hasattr(wv_ctrl, "AllowExternalDrop"):
+                    wv_ctrl.AllowExternalDrop = True
+                    _log_line(log_file, "Enabled WebView2 AllowExternalDrop=True")
+            except Exception:
+                _log_line(log_file, f"enable AllowExternalDrop failed:\n{traceback.format_exc()}")
+
         def _on_shown() -> None:
             _, hwnd = api._get_form_and_hwnd()
             _set_dwm_corner(hwnd, round_corners=True)
             _clamp_window_to_work_area(hwnd)
+            _ensure_external_drop()
 
         def _on_loaded() -> None:
             try:
@@ -680,4 +701,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    import multiprocessing
+
+    multiprocessing.freeze_support()
     main()

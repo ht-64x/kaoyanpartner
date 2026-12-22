@@ -22,6 +22,7 @@ from backend.db import (
     delete_other_chat_sessions,
     delete_problem,
     ensure_knowledge_node,
+    get_conn,
     get_effective_attempted_problem_ids,
     get_global_turns,
     get_map_snapshot,
@@ -46,7 +47,15 @@ from backend.db import (
     update_whitelist_tags,
 )
 from backend.llm_client import encode_image_to_data_url, llm_client
-from backend.notes_loader import assemble_notes_for_problem, delete_note, get_note_by_id, load_all_notes, upsert_note
+from backend.notes_loader import (
+    assemble_notes_for_problem,
+    delete_note,
+    get_note_by_id,
+    get_notes_index,
+    load_all_notes,
+    search_notes_index,
+    upsert_note,
+)
 from backend.pdf_exporter import export_problems_to_pdf, list_exported_pdfs
 from backend.prompts import (
     PROMPT_ISOMORPHIC,
@@ -96,7 +105,7 @@ class SkeletonStepSchema(BaseModel):
 
 class SkeletonSchema(BaseModel):
     matched_conclusions: list[MatchedConclusionSchema] = Field(default_factory=list)
-    steps: list[SkeletonStepSchema] = Field(min_length=2, max_length=5)
+    steps: list[SkeletonStepSchema] = Field(min_length=2, max_length=10)
 
 
 class IsomorphicSchema(BaseModel):
@@ -169,7 +178,7 @@ async def tool_generate_isomorphic_problem(template_problem_id: str) -> dict[str
     if not tpl:
         raise ValueError(f"找不到同构模板题: {template_problem_id}")
 
-    notes_md, _ = assemble_notes_for_problem(tpl["prereq_tags"], tpl["note_ids"])
+    notes_md, _ = assemble_notes_for_problem(tpl["prereq_tags"], tpl["note_ids"], problem_stem=tpl["stem_md"])
     user_mem = get_user_memory_summary(tpl["node_id"])
     xml_ctx = build_xml_context(
         problem=tpl["stem_md"],
@@ -437,24 +446,18 @@ def tool_search_problems(
 
 
 def tool_lookup_notes(query: str | None = None, note_id: str | None = None) -> dict[str, Any]:
-    """检索或精确读取 0-RAG 静态《课堂二级结论》Markdown 笔记。"""
+    """基于倒排索引按需检索二级结论：按 query 返回轻量索引列表；按 note_id 返回完整公式正文。"""
     if note_id:
         note = get_note_by_id(note_id)
-        return {"notes": [note] if note else []}
-    all_notes = list(load_all_notes().values())
-    if not query:
-        return {"notes": all_notes[:8]}
-    kw = query.strip().lower()
-    matched = [
-        n
-        for n in all_notes
-        if kw in n["id"].lower()
-        or kw in n["title"].lower()
-        or kw in n["trigger"].lower()
-        or kw in n["formula"].lower()
-        or any(kw in t.lower() for t in n.get("tags", []))
-    ]
-    return {"notes": matched[:6]}
+        return {"notes": [note] if note else [], "mode": "detail"}
+    idx = get_notes_index()
+    hits = search_notes_index(query=query, limit=8, include_body=False)
+    return {
+        "mode": "index",
+        "total_notes": len(idx.notes_by_id),
+        "notes": hits,
+        "hint": "以上为轻量索引，需要具体公式/反例时请携带 note_id 再次调用 lookup_notes 读取正文。",
+    }
 
 
 async def tool_build_board_hint(problem_id: str, force_refresh: bool = False) -> dict[str, Any]:
@@ -467,7 +470,7 @@ async def tool_build_board_hint(problem_id: str, force_refresh: bool = False) ->
         cached = json.loads(prob["hint_json"])
         return {"problem_id": problem_id, "hint": cached, "cached": True}
 
-    notes_md, _ = assemble_notes_for_problem(prob["prereq_tags"], prob["note_ids"])
+    notes_md, _ = assemble_notes_for_problem(prob["prereq_tags"], prob["note_ids"], problem_stem=prob["stem_md"])
     user_mem = get_user_memory_summary(prob["node_id"])
     xml_ctx = build_xml_context(
         problem=prob["stem_md"],
@@ -486,7 +489,8 @@ async def tool_build_board_hint(problem_id: str, force_refresh: bool = False) ->
         validator=HintSchema,
         retries=2,
         temperature=0.15,
-        max_tokens=400,
+        max_tokens=900,
+        reasoning_effort_override="low",
     )
     hint_dict = hint.model_dump()
     save_problem_hint(problem_id, hint_dict)
@@ -564,8 +568,9 @@ async def tool_build_board_skeleton(
     problem_text: str | None = None,
     image_path: str | None = None,
     force_refresh: bool = False,
+    user_instruction: str | None = None,
 ) -> dict[str, Any]:
-    """获取或生成 MODE_SKELETON 结构化板书（库内题命中 skeleton_json 缓存）。"""
+    """获取或生成 MODE_SKELETON 结构化详细板书（库内题命中 skeleton_json 缓存；重构时 force_refresh=True）。"""
     prob: dict[str, Any] | None = None
     if problem_id:
         prob = get_problem(problem_id, include_official=True)
@@ -574,21 +579,27 @@ async def tool_build_board_skeleton(
             raise ValueError("build_board_skeleton 需要提供 problem_id 或 problem_text / image_path")
         prob = await _ingest_custom_problem(problem_text or "", image_path=image_path)
 
-    notes_md, matched_notes_all = assemble_notes_for_problem(prob["prereq_tags"], prob["note_ids"])
+    notes_md, matched_notes_all = assemble_notes_for_problem(
+        prob["prereq_tags"], prob["note_ids"], problem_stem=prob["stem_md"]
+    )
     notes_index = load_all_notes()
 
     cached = False
-    if prob.get("skeleton_json") and not force_refresh:
+    if prob.get("skeleton_json") and not force_refresh and not user_instruction:
         skeleton_dict = json.loads(prob["skeleton_json"])
         cached = True
     else:
         user_mem = get_user_memory_summary(prob["node_id"])
+        extra_req = (user_instruction or "").strip()
+        state_msg = "请根据本题实际复杂度自适应拆分 3~8 步（复杂题不要硬压成 3 步），每步写清中间代数变形与推导依据。"
+        if extra_req:
+            state_msg += f"\n用户重构板书的具体要求：{extra_req}"
         xml_ctx = build_xml_context(
             problem=prob["stem_md"],
             official_solution=prob["official_solution_md"],
             teacher_notes_md=notes_md,
             user_memory=user_mem,
-            user_state="请为本题生成 3-4 步交互式板书骨架，严格遵守字数与前提核验规则。",
+            user_state=state_msg,
         )
         skel: SkeletonSchema = await llm_client.chat_json(
             [
@@ -598,7 +609,8 @@ async def tool_build_board_skeleton(
             validator=SkeletonSchema,
             retries=2,
             temperature=0.15,
-            max_tokens=1500,
+            max_tokens=4096,
+            reasoning_effort_override="low",
         )
         skeleton_dict = skel.model_dump()
         save_problem_skeleton(prob["id"], skeleton_dict)
@@ -655,7 +667,7 @@ async def tool_step_qa(
         next_round = prev_stuck_round + 1 if looks_stuck else prev_stuck_round
 
     step_turns = get_step_turns(session_id, problem_id, step_id, limit=6)
-    notes_md, _ = assemble_notes_for_problem(prob["prereq_tags"], prob["note_ids"])
+    notes_md, _ = assemble_notes_for_problem(prob["prereq_tags"], prob["note_ids"], problem_stem=prob["stem_md"])
     user_mem = get_user_memory_summary(prob["node_id"])
 
     step_desc = (
@@ -732,7 +744,7 @@ async def tool_analyze_sketch(
     if problem_id:
         prob = get_problem(problem_id, include_official=True)
         if prob:
-            notes_md, _ = assemble_notes_for_problem(prob["prereq_tags"], prob["note_ids"])
+            notes_md, _ = assemble_notes_for_problem(prob["prereq_tags"], prob["note_ids"], problem_stem=prob["stem_md"])
             user_mem = get_user_memory_summary(prob["node_id"])
             xml_ctx = build_xml_context(
                 problem=prob["stem_md"],
@@ -988,7 +1000,7 @@ AGENT_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "lookup_notes",
-            "description": "查阅或搜索 0-RAG 静态《课堂二级结论与独门方法》Markdown 笔记。",
+            "description": "基于轻量倒排索引按需检索二级结论笔记：传 query 仅返回轻量索引（id/标题/标签），需要完整公式/反例时再传 note_id 精准读取正文（避免一次注入全部笔记）。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1002,12 +1014,14 @@ AGENT_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "build_board_skeleton",
-            "description": "为题库已有题或用户发来的新题生成左栏分步交互式板书。",
+            "description": "为题库已有题或新题生成/重构左栏分步交互式板书。若用户要求重构板书、写详细一点、多拆几步或补全中间变形，必须传 force_refresh=true 并填写 user_instruction。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "problem_id": {"type": "string"},
+                    "problem_id": {"type": "string", "description": "题库题 ID；留空且当前有打开的板书题时默认操作当前板书题"},
                     "problem_text": {"type": "string"},
+                    "force_refresh": {"type": "boolean", "description": "是否强制忽略缓存重新生成并覆盖左侧板书"},
+                    "user_instruction": {"type": "string", "description": "用户的具体重构要求（如写详细点、补齐中间代数变形、拆分更多步骤）"},
                 },
             },
         },
@@ -1177,15 +1191,56 @@ AGENT_TOOLS: list[dict[str, Any]] = [
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["switch_view", "open_board", "close_board", "set_board_ratio", "open_settings", "open_import"],
+                        "enum": [
+                            "switch_view", "open_board", "close_board", "set_board_ratio",
+                            "open_settings", "open_import", "toggle_hint", "toggle_official",
+                            "focus_step", "close_modals",
+                        ],
                     },
                     "view": {"type": "string", "enum": ["chat", "map"], "description": "action=switch_view 时目标视图"},
                     "problem_id": {"type": "string", "description": "action=open_board 时的题 ID"},
+                    "step_id": {"type": "string", "description": "action=focus_step 时目标步骤 ID（如 s1 / s2）"},
                     "ratio": {"type": "number", "description": "action=set_board_ratio 时左侧板书占比（0.28~0.68）"},
                     "import_kind": {"type": "string", "enum": ["textbook", "problemset"], "description": "action=open_import 时弹窗类型"},
                 },
                 "required": ["action"],
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_problem_detail",
+            "description": "读取题库中指定题目的完整详情；当需要核对解析册/原版答案讲解时传 include_official=true。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "problem_id": {"type": "string", "description": "题库题 ID；留空时默认当前板书题"},
+                    "include_official": {"type": "boolean", "description": "是否同时读取 official_solution_md 真值解析（用户要求只给题目/不要答案时必须为 false）"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_knowledge_nodes",
+            "description": "按关键词检索全部知识点节点（题库动态生长后节点很多，用此工具精准定位任意章节或专题 node_id）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keyword": {"type": "string", "description": "章节名、题型名或 slug 关键词"},
+                    "limit": {"type": "integer", "description": "最多返回条数，默认 25"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_system_overview",
+            "description": "一键读取本软件实时数据总览（题库各来源数量、二级结论笔记文件统计、白名单、错点地图汇总、已导出 PDF 数与当前设置）。",
+            "parameters": {"type": "object", "properties": {}},
         },
     },
     {
@@ -1242,7 +1297,20 @@ _TOOL_META_LABELS = {
     "control_app_ui": "已操控界面",
     "manage_exports": "已管理 PDF",
     "manage_sessions": "已管理历史对话",
+    "get_problem_detail": "已读取题目详情",
+    "list_knowledge_nodes": "已检索知识点节点",
+    "get_system_overview": "已读取系统总览",
 }
+
+
+_PROBLEM_ONLY_RE = re.compile(
+    r"(只给|只要|只出|仅给|仅出|单出).{0,6}(题|练习)|"
+    r"(不|别|不要|不用|先不|先别|勿).{0,6}(给|开|出|生成|写|显示|剧透|看).{0,6}(板书|答案|解析|提示|思路|步骤)"
+)
+
+
+def _wants_problem_only(text: str) -> bool:
+    return bool(_PROBLEM_ONLY_RE.search(text or ""))
 
 
 def _should_bypass_step_qa(text: str) -> bool:
@@ -1250,10 +1318,12 @@ def _should_bypass_step_qa(text: str) -> bool:
     在板书聚焦态下，纯数学单步追问继续直连 tool_step_qa（保住单步隔离与 2 轮逃生阀）；
     凡涉及明确的 Agent 操作指令（记/清错题、导出/删 PDF、查地图、出题、改设置/主题/思考强度、控界面、管会话/笔记/节点等），进入 ReAct Agent 循环真实执行。
     """
+    if _wants_problem_only(text):
+        return True
     patterns = (
         r"(出|来|给|生成|刷|整).{0,18}(道题|练习|小测|混编|同构|变式题|讲义|卷|pdf|PDF)",
         r"白名单|刚学完|学完了|移出白名单|移除.{0,8}白名单",
-        r"(做|写|生成|换一道|打开|关闭|收起|刷新).{0,6}板书|帮我给这道题.{0,6}板书",
+        r"(做|写|生成|重构|重写|重做|重新|重建|换一道|打开|关闭|收起|刷新|更新|展开|细化|详细|补全).{0,8}板书|帮我给这道题.{0,6}板书|板书.{0,8}(太简单|太简略|太粗|不够详细|详细|展开|多拆|重构|重写)",
         r"(加入|写进|写入|记入|清理|清空|清除|删除|删掉|重置|撤销).{0,8}(错点|错题|记录|历史|对话|笔记|节点|题目|PDF|pdf)",
         r"记错|记为错|记一笔|打卡|标记为|独立做对|纯粗心|错题本",
         r"pdf|PDF|打印|导出|讲义|试卷|卷子|题单|练习册",
@@ -1367,9 +1437,22 @@ async def _execute_tool_call(
         return {"ok": True, **tool_lookup_notes(query=args.get("query"), note_id=args.get("note_id"))}
 
     if fn_name == "build_board_skeleton":
+        if side_effects.get("problem_only"):
+            return {
+                "ok": False,
+                "blocked": True,
+                "reason": "用户明确要求只给题目、不要板书或答案，禁止调用 build_board_skeleton，请直接输出题目即可。",
+            }
+        target_pid = args.get("problem_id")
+        if not target_pid and not args.get("problem_text"):
+            target_pid = (active_problem["id"] if active_problem else None) or (
+                recent_problem_ids[-1] if recent_problem_ids else None
+            )
         board_res = await tool_build_board_skeleton(
-            problem_id=args.get("problem_id"),
+            problem_id=target_pid,
             problem_text=args.get("problem_text"),
+            force_refresh=bool(args.get("force_refresh")),
+            user_instruction=args.get("user_instruction"),
         )
         side_effects["board_problem"] = board_res["problem"]
         side_effects["board_skeleton"] = board_res["skeleton"]
@@ -1379,6 +1462,7 @@ async def _execute_tool_call(
             "problem_id": board_res["problem"]["id"],
             "source": board_res["problem"]["source"],
             "steps_count": len(board_res["skeleton"].get("steps", [])),
+            "rebuilt": bool(args.get("force_refresh")) or not board_res.get("cached"),
         }
 
     if fn_name == "update_whitelist":
@@ -1546,6 +1630,12 @@ async def _execute_tool_call(
     if fn_name == "control_app_ui":
         action = str(args.get("action") or "").strip().lower()
         if action == "open_board":
+            if side_effects.get("problem_only"):
+                return {
+                    "ok": False,
+                    "blocked": True,
+                    "reason": "用户明确要求只给题目、不要板书或答案，已阻止打开板书。",
+                }
             pid = args.get("problem_id") or (active_problem["id"] if active_problem else None) or (recent_problem_ids[-1] if recent_problem_ids else None)
             if not pid:
                 return {"ok": False, "error": "未指定 problem_id 且当前无最近题目"}
@@ -1555,6 +1645,25 @@ async def _execute_tool_call(
             side_effects["matched_notes"] = board_res["matched_notes"]
             side_effects["ui_actions"].append({"action": "switch_view", "view": "chat"})
             return {"ok": True, "action": "open_board", "problem_id": pid}
+        if action == "toggle_hint":
+            if side_effects.get("problem_only"):
+                return {"ok": False, "blocked": True, "reason": "用户要求只给题目、不要提示。"}
+            side_effects["ui_actions"].append({"action": "toggle_hint"})
+            return {"ok": True, "action": "toggle_hint"}
+        if action == "toggle_official":
+            if side_effects.get("problem_only"):
+                return {"ok": False, "blocked": True, "reason": "用户要求只给题目、不要答案或解析。"}
+            side_effects["ui_actions"].append({"action": "toggle_official"})
+            return {"ok": True, "action": "toggle_official"}
+        if action == "focus_step":
+            sid = str(args.get("step_id") or "").strip()
+            if not sid:
+                return {"ok": False, "error": "请提供 step_id（如 s1 / s2）"}
+            side_effects["ui_actions"].append({"action": "focus_step", "step_id": sid})
+            return {"ok": True, "action": "focus_step", "step_id": sid}
+        if action == "close_modals":
+            side_effects["ui_actions"].append({"action": "close_modals"})
+            return {"ok": True, "action": "close_modals"}
         if action == "switch_view":
             view = str(args.get("view") or "chat").strip().lower()
             if view not in ("chat", "map"):
@@ -1578,6 +1687,85 @@ async def _execute_tool_call(
             side_effects["ui_actions"].append({"action": "open_import", "import_kind": kind})
             return {"ok": True, "action": "open_import", "import_kind": kind}
         return {"ok": False, "error": f"不支持的界面动作: {action}"}
+
+    if fn_name == "get_problem_detail":
+        pid = args.get("problem_id") or (active_problem["id"] if active_problem else None) or (recent_problem_ids[-1] if recent_problem_ids else None)
+        if not pid:
+            return {"ok": False, "error": "未指定 problem_id 且当前无最近题目"}
+        include_off = bool(args.get("include_official"))
+        if include_off and side_effects.get("problem_only"):
+            include_off = False
+        prob = get_problem(pid, include_official=include_off)
+        if not prob:
+            return {"ok": False, "error": f"未找到题目: {pid}"}
+        out = {
+            "ok": True,
+            "id": prob["id"],
+            "source": prob["source"],
+            "node_id": prob["node_id"],
+            "prereq_tags": prob["prereq_tags"],
+            "note_ids": prob["note_ids"],
+            "stem_md": prob["stem_md"],
+            "has_cached_hint": bool(prob.get("hint_json")),
+            "has_cached_skeleton": bool(prob.get("skeleton_json")),
+        }
+        if include_off:
+            out["official_solution_md"] = prob.get("official_solution_md", "")
+        return out
+
+    if fn_name == "list_knowledge_nodes":
+        kw = str(args.get("keyword") or "").strip().lower()
+        limit = max(1, min(60, int(args.get("limit") or 25)))
+        all_nodes = list_nodes()
+        if kw:
+            matched = [
+                n for n in all_nodes
+                if kw in n["id"].lower()
+                or kw in n["name"].lower()
+                or kw in (n.get("chapter_label") or "").lower()
+            ]
+        else:
+            matched = all_nodes
+        return {
+            "ok": True,
+            "total_nodes": len(all_nodes),
+            "matched_count": len(matched),
+            "nodes": [
+                {"id": n["id"], "name": n["name"], "chapter_label": n.get("chapter_label", "")}
+                for n in matched[:limit]
+            ],
+        }
+
+    if fn_name == "get_system_overview":
+        snap = get_map_snapshot(include_empty=False)
+        all_nodes = list_nodes()
+        idx = get_notes_index()
+        with get_conn() as conn:
+            total_probs = conn.execute("SELECT COUNT(*) FROM problems").fetchone()[0]
+            with_sol = conn.execute(
+                "SELECT COUNT(*) FROM problems WHERE official_solution_md NOT LIKE '%待补全%'"
+            ).fetchone()[0]
+        wl = get_whitelist()
+        rt = get_runtime_settings()
+        return {
+            "ok": True,
+            "problems_total": total_probs,
+            "problems_with_solution": with_sol,
+            "nodes_total": len(all_nodes),
+            "notes_total": len(idx.notes_by_id),
+            "notes_by_file": {k: len(v) for k, v in idx.by_chapter.items()},
+            "whitelist_count": len(wl),
+            "whitelist": wl,
+            "active_map_nodes": len(snap["nodes"]),
+            "map_counts": snap["counts"],
+            "exports_count": len(list_exported_pdfs()),
+            "settings": {
+                "theme": rt["theme"],
+                "reasoning_effort": rt["reasoning_effort"],
+                "llm_model": rt["llm_model"],
+                "persona_prompt": rt["persona_prompt"],
+            },
+        }
 
     if fn_name == "manage_exports":
         action = str(args.get("action") or "list").strip().lower()
@@ -1756,6 +1944,15 @@ async def handle_chat(
         persona,
     )
 
+    problem_only = _wants_problem_only(text)
+    if problem_only:
+        sys_prompt += (
+            "\n\n【本轮硬性最高禁令：只给题目模式】\n"
+            "用户本轮明确要求「只给题目 / 不要板书 / 不要答案 / 不要解析 / 不要提示」。\n"
+            "- 只调用 draw_problems 或 search_problems 获取题目，严禁调用 build_board_skeleton 或打开板书/解析。\n"
+            "- 最终回复只输出题目本身与来源，严禁包含任何提示、思路、步骤、公式推导或答案！"
+        )
+
     recent_turns = get_recent_session_turns(session_id, limit=8)
     messages: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
     for t in recent_turns:
@@ -1764,6 +1961,7 @@ async def handle_chat(
 
     side_effects: dict[str, Any] = {
         "problems": [],
+        "problem_only": problem_only,
         "blind_mode": False,
         "board_problem": None,
         "board_skeleton": None,

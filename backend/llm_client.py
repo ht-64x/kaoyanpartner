@@ -156,6 +156,8 @@ class LLMClient:
         api_key: str | None = None,
         timeout: float | None = None,
         apply_reasoning: bool = True,
+        reasoning_effort_override: str | None = None,
+        client: httpx.AsyncClient | None = None,
     ) -> dict[str, Any]:
         eff_base, eff_key, eff_model = self._effective_config()
         url = f"{(base_url or eff_base).rstrip('/')}/chat/completions"
@@ -163,23 +165,29 @@ class LLMClient:
         if "model" not in base_payload or not base_payload["model"]:
             base_payload["model"] = eff_model
 
-        effort = self._effective_reasoning_effort() if apply_reasoning else "off"
         candidates: list[dict[str, Any]] = []
-        if apply_reasoning and effort != "off" and "reasoning_effort" not in base_payload:
-            p1 = dict(base_payload)
-            p1["reasoning_effort"] = effort
-            if "max_tokens" in p1 and isinstance(p1["max_tokens"], int):
+        if reasoning_effort_override is not None:
+            p_ovr = dict(base_payload)
+            p_ovr["reasoning_effort"] = reasoning_effort_override
+            candidates.append(p_ovr)
+            effort = reasoning_effort_override
+        else:
+            effort = self._effective_reasoning_effort() if apply_reasoning else "off"
+            if apply_reasoning and effort != "off" and "reasoning_effort" not in base_payload:
+                p1 = dict(base_payload)
+                p1["reasoning_effort"] = effort
+                if "max_tokens" in p1 and isinstance(p1["max_tokens"], int):
+                    if effort == "xhigh":
+                        p1["max_tokens"] = max(p1["max_tokens"], 3600)
+                    elif effort == "high":
+                        p1["max_tokens"] = max(p1["max_tokens"], 2400)
+                candidates.append(p1)
                 if effort == "xhigh":
-                    p1["max_tokens"] = max(p1["max_tokens"], 3600)
-                elif effort == "high":
-                    p1["max_tokens"] = max(p1["max_tokens"], 2400)
-            candidates.append(p1)
-            if effort == "xhigh":
-                p_high = dict(base_payload)
-                p_high["reasoning_effort"] = "high"
-                if "max_tokens" in p_high and isinstance(p_high["max_tokens"], int):
-                    p_high["max_tokens"] = max(p_high["max_tokens"], 2400)
-                candidates.append(p_high)
+                    p_high = dict(base_payload)
+                    p_high["reasoning_effort"] = "high"
+                    if "max_tokens" in p_high and isinstance(p_high["max_tokens"], int):
+                        p_high["max_tokens"] = max(p_high["max_tokens"], 2400)
+                    candidates.append(p_high)
         candidates.append(base_payload)
 
         eff_timeout = timeout if timeout is not None else self.timeout
@@ -187,20 +195,44 @@ class LLMClient:
             eff_timeout = max(eff_timeout, 150.0)
 
         headers = self._headers(api_key or eff_key)
-        async with httpx.AsyncClient(timeout=eff_timeout) as client:
+
+        async def _send_with(active_client: httpx.AsyncClient) -> dict[str, Any]:
+            import asyncio
+
             last_exc: Exception | None = None
             for idx, req_payload in enumerate(candidates):
-                resp = await client.post(url, json=req_payload, headers=headers)
-                if resp.status_code in (400, 422) and idx < len(candidates) - 1:
-                    continue
-                try:
-                    resp.raise_for_status()
-                    return resp.json()
-                except Exception as exc:
-                    last_exc = exc
-                    raise
+                for net_try in range(2):
+                    try:
+                        resp = await active_client.post(
+                            url, json=req_payload, headers=headers, timeout=eff_timeout
+                        )
+                    except (httpx.TimeoutException, httpx.TransportError) as exc:
+                        last_exc = exc
+                        if net_try < 1:
+                            await asyncio.sleep(0.8)
+                            continue
+                        raise
+                    if resp.status_code in (429, 500, 502, 503, 504) and net_try < 1:
+                        last_exc = httpx.HTTPStatusError(
+                            f"HTTP {resp.status_code}", request=resp.request, response=resp
+                        )
+                        await asyncio.sleep(0.8)
+                        continue
+                    if resp.status_code in (400, 422) and idx < len(candidates) - 1:
+                        break
+                    try:
+                        resp.raise_for_status()
+                        return resp.json()
+                    except Exception as exc:
+                        last_exc = exc
+                        raise
             assert last_exc is not None
             raise last_exc
+
+        if client is not None:
+            return await _send_with(client)
+        async with httpx.AsyncClient(timeout=eff_timeout) as temp_client:
+            return await _send_with(temp_client)
 
     async def test_connection(
         self,
@@ -302,6 +334,10 @@ class LLMClient:
         retries: int = 2,
         temperature: float = 0.15,
         max_tokens: int = 1600,
+        apply_reasoning: bool = True,
+        reasoning_effort_override: str | None = None,
+        timeout: float | None = None,
+        client: httpx.AsyncClient | None = None,
     ) -> T:
         convo = list(messages)
         last_err: Exception | None = None
@@ -313,7 +349,13 @@ class LLMClient:
                 "temperature": temperature,
                 "max_tokens": max_tokens,
             }
-            data = await self._post_completion(payload)
+            data = await self._post_completion(
+                payload,
+                apply_reasoning=apply_reasoning,
+                reasoning_effort_override=reasoning_effort_override,
+                timeout=timeout,
+                client=client,
+            )
             raw = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
             try:
                 obj = parse_json_with_latex_repair(raw)

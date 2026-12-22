@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/katex/katex.min.css" />
-  <link rel="stylesheet" href="/styles.css?v=20261221k" />
+  <link rel="stylesheet" href="/styles.css?v=20261222d" />
 </head>
 <body>
   <!-- 苹果风格一体化标题栏（仅在独立桌面客户端显示） -->
@@ -425,15 +425,15 @@
       <div class="modal-body">
         <p class="import-desc" id="import-desc"></p>
 
-        <label class="file-dropzone" id="import-dropzone">
+        <label class="file-dropzone" id="import-dropzone" for="import-file-input" role="button" tabindex="0">
           <input type="file" id="import-file-input" hidden />
           <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
             <polyline points="17 8 12 3 7 8"></polyline>
             <line x1="12" y1="3" x2="12" y2="15"></line>
           </svg>
-          <strong id="import-file-label">点击选择文件</strong>
-          <span id="import-file-hint">支持 .md / .txt / .pdf</span>
+          <strong id="import-file-label">点击选择或拖拽文件到此处</strong>
+          <span id="import-file-hint">支持 .md / .txt / .pdf（最大 2 GB）</span>
         </label>
 
         <div class="import-options" id="import-options-textbook">
@@ -445,30 +445,15 @@
 
         <div class="import-options hidden" id="import-options-problemset">
           <div class="form-field">
-            <label for="opt-default-node">默认归属题型节点</label>
-            <select id="opt-default-node">
-              <option value="limit-taylor">0/0型极限 · 泰勒阶数对齐</option>
-              <option value="equiv-trap">等价无穷小 · 边界陷阱</option>
-              <option value="limit-one-inf">1^∞型未定式 · 幂指转化</option>
-              <option value="limit-seq-monotone">数列极限 · 单调有界与夹逼</option>
-              <option value="limit-param-inv">含参极限与无穷小阶数</option>
-              <option value="lopital-basic">洛必达法则常规化简</option>
-              <option value="mvt-aux">微分中值定理 · 辅助函数</option>
-              <option value="deriv-def-piecewise">导数定义与分段点判导</option>
-              <option value="var-integral-limit">变限积分型极限（跨章综合）</option>
-              <option value="integral-symmetry">定积分区间再现与对称消元</option>
-            </select>
-          </div>
-          <div class="form-field">
             <label for="opt-pdf-mode">PDF 切题方式</label>
             <select id="opt-pdf-mode">
-              <option value="auto">自动（文字型按题号切分 / 扫描页整页转图）</option>
+              <option value="auto">自动（多核逐页渲染 + AI 识别章节、题型、题干与解析）</option>
               <option value="scan">调用桌面「家教」扫描套题多进程引擎切题</option>
             </select>
           </div>
           <label class="checkbox-row">
             <input type="checkbox" id="opt-auto-tag" checked />
-            <span>使用 AI 自动打前置知识点标签、归类节点并生成后台解析锚点</span>
+            <span>使用 AI 自动识别所属章节与题型节点、打前置标签并提取解析锚点（推荐）</span>
           </label>
         </div>
 
@@ -496,6 +481,6 @@
 
   <script src="/vendor/katex/katex.min.js"></script>
   <script src="/vendor/katex/auto-render.min.js"></script>
-  <script src="/app.js?v=20261221k"></script>
+  <script src="/app.js?v=20261222d"></script>
 </body>
 </html>

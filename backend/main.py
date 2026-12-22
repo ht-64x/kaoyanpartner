@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import os
 import re
 import subprocess
+import tempfile
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -37,7 +39,6 @@ from backend.db import (
 )
 from backend.importer import CHAPTER_META, init_database, reset_attempts
 from backend.llm_client import llm_client
-from backend.material_importer import import_problem_set_material, import_textbook_material
 from backend.notes_loader import get_note_by_id, load_all_notes
 from backend.pdf_exporter import list_exported_pdfs
 from backend.user_settings import get_public_settings, save_runtime_settings
@@ -441,40 +442,177 @@ async def api_test_settings(req: SettingsTestRequest | None = None) -> dict[str,
         raise HTTPException(status_code=502, detail=f"API 联通测试失败: {err}") from err
 
 
+_UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024
+_IMPORT_JOBS: dict[str, dict[str, Any]] = {}
+
+
+def _prune_old_import_jobs(keep: int = 20) -> None:
+    if len(_IMPORT_JOBS) <= keep:
+        return
+    keys = sorted(_IMPORT_JOBS.keys(), key=lambda k: _IMPORT_JOBS[k].get("created_at", 0))
+    for k in keys[:-keep]:
+        if _IMPORT_JOBS[k].get("status") != "running":
+            _IMPORT_JOBS.pop(k, None)
+
+
+@app.post("/api/import/jobs")
+async def api_create_import_job(
+    file: UploadFile = File(...),
+    kind: str = Form(default="textbook"),
+    auto_extract: bool = Form(default=True),
+    default_node_id: str = Form(default="auto"),
+    auto_tag: bool = Form(default=True),
+    pdf_mode: str = Form(default="auto"),
+) -> dict[str, Any]:
+    """后台异步多核全量导入任务（防止超大 PDF 上传/逐页 AI 解析触发前端请求超时）。"""
+    import time
+
+    if kind not in ("textbook", "problemset"):
+        raise HTTPException(status_code=400, detail="非法的导入类型，仅支持 textbook | problemset")
+    filename = file.filename or ("textbook.pdf" if kind == "textbook" else "problem_set.pdf")
+    ext = Path(filename).suffix.lower()
+    label = "教材" if kind == "textbook" else "套题"
+    tmp_path = await _stream_upload_to_temp(file, ext, SETTINGS.max_import_mb, label)
+
+    job_id = uuid.uuid4().hex[:12]
+    job: dict[str, Any] = {
+        "job_id": job_id,
+        "kind": kind,
+        "filename": filename,
+        "status": "running",
+        "created_at": time.time(),
+        "progress": {
+            "phase": "queued",
+            "total_pages": 0,
+            "rendered_pages": 0,
+            "processed_pages": 0,
+            "succeeded_pages": 0,
+            "skipped_pages": 0,
+            "failed_pages": 0,
+            "success_rate": 0.0,
+            "items_count": 0,
+            "workers": 0,
+            "concurrency": 0,
+            "elapsed_s": 0.0,
+            "eta_s": 0.0,
+            "message": "任务已创建，正在准备多核引擎...",
+        },
+        "result": None,
+        "error": None,
+    }
+    _IMPORT_JOBS[job_id] = job
+    _prune_old_import_jobs()
+
+    def _on_progress(stats: dict[str, Any]) -> None:
+        job["progress"] = stats
+
+    async def _runner() -> None:
+        from backend.material_importer import import_problem_set_material, import_textbook_material
+
+        try:
+            if kind == "textbook":
+                res = await import_textbook_material(
+                    filename,
+                    file_path=tmp_path,
+                    auto_extract=auto_extract,
+                    on_progress=_on_progress,
+                )
+            else:
+                res = await import_problem_set_material(
+                    filename,
+                    file_path=tmp_path,
+                    default_node_id=default_node_id,
+                    auto_tag=auto_tag,
+                    pdf_mode=pdf_mode,
+                    on_progress=_on_progress,
+                )
+            job["status"] = "done"
+            job["result"] = res
+        except Exception as err:
+            job["status"] = "error"
+            job["error"] = str(err)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    asyncio.create_task(_runner())
+    return {"job_id": job_id, "status": "running", "filename": filename, "kind": kind}
+
+
+@app.get("/api/import/jobs/{job_id}")
+async def api_get_import_job(job_id: str) -> dict[str, Any]:
+    job = _IMPORT_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="未找到对应导入任务")
+    return job
+
+
+async def _stream_upload_to_temp(file: UploadFile, suffix: str, max_mb: int, label: str) -> Path:
+    """分块流式写入临时文件，支持超大 PDF 且避免整文件占用内存。"""
+    max_bytes = max_mb * 1024 * 1024
+    total = 0
+    fd, raw_path = tempfile.mkstemp(prefix="yaoshu_import_", suffix=suffix or ".bin")
+    tmp_path = Path(raw_path)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            while True:
+                chunk = await file.read(_UPLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"{label}文件不能超过 {max_mb} MB",
+                    )
+                out.write(chunk)
+        if total == 0:
+            raise HTTPException(status_code=400, detail="上传文件内容为空")
+        return tmp_path
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 @app.post("/api/import/textbook")
 async def api_import_textbook(
     file: UploadFile = File(...),
     auto_extract: bool = Form(default=True),
 ) -> dict[str, Any]:
-    data = await file.read()
-    if len(data) > 40 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="教材文件不能超过 40 MB")
+    from backend.material_importer import import_textbook_material
+
+    filename = file.filename or "textbook.md"
+    ext = Path(filename).suffix.lower()
+    tmp_path = await _stream_upload_to_temp(file, ext, SETTINGS.max_import_mb, "教材")
     try:
         return await import_textbook_material(
-            file.filename or "textbook.md",
-            data,
+            filename,
+            file_path=tmp_path,
             auto_extract=auto_extract,
         )
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err)) from err
     except Exception as err:
         raise HTTPException(status_code=502, detail=f"教材导入失败: {err}") from err
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 @app.post("/api/import/problem-set")
 async def api_import_problem_set(
     file: UploadFile = File(...),
-    default_node_id: str = Form(default="limit-taylor"),
+    default_node_id: str = Form(default="auto"),
     auto_tag: bool = Form(default=True),
     pdf_mode: str = Form(default="auto"),
 ) -> dict[str, Any]:
-    data = await file.read()
-    if len(data) > 80 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="套题文件不能超过 80 MB")
+    from backend.material_importer import import_problem_set_material
+
+    filename = file.filename or "problem_set.pdf"
+    ext = Path(filename).suffix.lower()
+    tmp_path = await _stream_upload_to_temp(file, ext, SETTINGS.max_import_mb, "套题")
     try:
         return await import_problem_set_material(
-            file.filename or "problem_set.pdf",
-            data,
+            filename,
+            file_path=tmp_path,
             default_node_id=default_node_id,
             auto_tag=auto_tag,
             pdf_mode=pdf_mode,
@@ -483,6 +621,8 @@ async def api_import_problem_set(
         raise HTTPException(status_code=400, detail=str(err)) from err
     except Exception as err:
         raise HTTPException(status_code=502, detail=f"套题导入失败: {err}") from err
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 @app.post("/api/attempts/reset")

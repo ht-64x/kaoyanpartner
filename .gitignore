@@ -11,6 +11,7 @@ dist/
 data/user_settings.json
 data/app.log
 data/webview_cache/
+data/notes/_index.json
 data/kaoyan.db
 data/kaoyan.db-journal
 data/kaoyan.db-wal

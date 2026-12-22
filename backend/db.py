@@ -390,10 +390,16 @@ def save_problem_hint(problem_id: str, hint: dict[str, Any], db_path: Path | str
         )
 
 
-def insert_problem(problem: dict[str, Any], db_path: Path | str | None = None, preserve_cache: bool = True) -> None:
-    with get_conn(db_path) as conn:
+def insert_problem(
+    problem: dict[str, Any],
+    db_path: Path | str | None = None,
+    preserve_cache: bool = True,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> None:
+    def _exec(active_conn: sqlite3.Connection) -> None:
         if preserve_cache:
-            conn.execute(
+            active_conn.execute(
                 """
                 INSERT INTO problems (
                   id, source, node_id, prereq_tags_json, note_ids_json,
@@ -425,7 +431,7 @@ def insert_problem(problem: dict[str, Any], db_path: Path | str | None = None, p
                 ),
             )
         else:
-            conn.execute(
+            active_conn.execute(
                 """
                 INSERT OR REPLACE INTO problems (
                   id, source, node_id, prereq_tags_json, note_ids_json,
@@ -448,6 +454,12 @@ def insert_problem(problem: dict[str, Any], db_path: Path | str | None = None, p
                     problem.get("parent_problem_id"),
                 ),
             )
+
+    if conn is not None:
+        _exec(conn)
+        return
+    with get_conn(db_path) as active_conn:
+        _exec(active_conn)
 
 
 def get_node_attempts(node_id: str, db_path: Path | str | None = None) -> list[dict[str, Any]]:

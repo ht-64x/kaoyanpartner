@@ -150,6 +150,7 @@ def test_step_qa_bypass_does_not_misfire_on_math_questions():
     assert _should_bypass_step_qa("给我出 2 道泰勒展开的练习题") is True
     assert _should_bypass_step_qa("导出可打印 PDF 练习卷") is True
     assert _should_bypass_step_qa("我刚学完定积分区间再现，加入白名单") is True
+    assert _should_bypass_step_qa("你的板书写的太简单了，可以详细一点吗，重构板书") is True
 
 
 def test_nodes_api_returns_registered_nodes():
@@ -167,3 +168,61 @@ def test_notes_loader_preserves_zero_over_zero_tag():
     note = load_all_notes()["note-taylor-order"]
     assert "0/0型极限" in note["tags"]
     assert "0" not in note["tags"]
+
+
+def test_import_large_file_over_40mb_and_limit_check(monkeypatch):
+    import io
+    from dataclasses import replace
+
+    import backend.main as main_mod
+    from backend.config import SETTINGS
+
+    header = (
+        "# 大文件流式导入测试\n\n"
+        "## note-large-stream | 大文件流式导入结论\n"
+        "- **标签**: 测试, 大文件\n"
+        "- **触发特征 / 适用条件**: 文件超过40MB\n"
+        "- **核心公式 / 口诀**: $x \\to 0$\n"
+        "- **典型反例**: 无\n\n"
+    ).encode("utf-8")
+    pad_size = 42 * 1024 * 1024
+    big_bytes = header + (b" " * (pad_size - len(header)))
+    created: list[Path] = []
+    try:
+        with TestClient(main_mod.app) as client:
+            r = client.post(
+                "/api/import/textbook",
+                files={"file": ("pytest_big_42mb.md", io.BytesIO(big_bytes), "text/markdown")},
+                data={"auto_extract": "false"},
+            )
+            assert r.status_code == 200, r.text
+            data = r.json()
+            assert data["notes_added"] == 1
+            created.append(SETTINGS.notes_dir / Path(data["saved_file"]).name)
+
+            monkeypatch.setattr(main_mod, "SETTINGS", replace(SETTINGS, max_import_mb=1))
+            r_over = client.post(
+                "/api/import/textbook",
+                files={"file": ("pytest_over_1mb.md", io.BytesIO(b"x" * (2 * 1024 * 1024)), "text/markdown")},
+                data={"auto_extract": "false"},
+            )
+            assert r_over.status_code == 400
+            assert "1 MB" in r_over.json()["detail"]
+    finally:
+        for p in created:
+            p.unlink(missing_ok=True)
+
+
+def test_import_dropzone_and_global_drag_drop_guards():
+    root = Path(__file__).resolve().parents[1]
+    app_js = (root / "frontend" / "app.js").read_text(encoding="utf-8")
+    index_html = (root / "frontend" / "index.html").read_text(encoding="utf-8")
+    styles_css = (root / "frontend" / "styles.css").read_text(encoding="utf-8")
+    assert 'window.addEventListener("dragover"' in app_js
+    assert 'window.addEventListener("drop"' in app_js
+    assert "dropEffect" in app_js
+    assert "applySelectedImportFile" in app_js
+    assert ".file-dropzone > *" in styles_css
+    assert "pointer-events: none" in styles_css
+    assert "opt-default-node" not in index_html
+    assert "opt-default-node" not in app_js

@@ -53,3 +53,41 @@ def test_latex_json_repair_handles_single_backslashes():
     assert obj["title"] == "定阶数"
     assert r"\frac" in obj["key_formula"]
     assert r"\sin" in obj["key_formula"]
+
+
+def test_notes_inverted_index_and_on_demand_injection(tmp_path):
+    from backend.notes_loader import get_notes_index, search_notes_index
+
+    md = (
+        "# 测试索引章节\n\n"
+        "## note-idx-arcsin | 反正弦三阶泰勒展开\n"
+        "- **标签**: 泰勒展开, 0/0型极限\n"
+        "- **触发特征 / 适用条件**: 出现 arcsin(x) - x\n"
+        "- **核心公式 / 口诀**: $\\arcsin x = x + \\frac{x^3}{6} + o(x^3)$\n"
+        "- **典型反例**: 不要误写成减号\n\n"
+        "## note-idx-matrix | 矩阵秩的不等式\n"
+        "- **标签**: 线性代数, 矩阵的秩\n"
+        "- **触发特征 / 适用条件**: 涉及 AB 乘积的秩\n"
+        "- **核心公式 / 口诀**: $r(AB) \\le \\min(r(A), r(B))$\n"
+        "- **典型反例**: 不可逆时不可随意消去\n"
+    )
+    (tmp_path / "idx_test.md").write_text(md, encoding="utf-8")
+
+    idx = get_notes_index(tmp_path)
+    assert len(idx.notes_by_id) == 2
+    assert (tmp_path / "_index.json").exists()
+
+    hits = search_notes_index("arcsin", limit=5, include_body=False, notes_dir=tmp_path)
+    assert len(hits) == 1
+    assert hits[0]["id"] == "note-idx-arcsin"
+    assert "formula" not in hits[0]
+
+    _, matched = assemble_notes_for_problem(
+        prereq_tags=["0/0型极限"],
+        note_ids=[],
+        problem_stem=r"求 \lim_{x\to 0} \frac{\arcsin x - x}{x^3}",
+        max_notes=1,
+        notes_dir=tmp_path,
+    )
+    assert len(matched) == 1
+    assert matched[0]["id"] == "note-idx-arcsin"

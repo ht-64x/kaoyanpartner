@@ -57,11 +57,12 @@ PROMPT_MODE_HINT = f"""
 严格负向禁止：
 - 严禁输出最终数值答案或证明结论！
 - 严禁剧透第 2 步及之后的任何式子或展开结果！
+- 所有出现在 signal / method / question 中的数学式子或符号（如 $e^x \\to 1$、$\\sin x - x$、$x^2$）必须用 $...$ 包裹，严禁裸写 LaTeX 命令！
 """.strip()
 
 
 PROMPT_MODE_SKELETON = f"""
-你是考研数学助教，当前处于【MODE_SKELETON · 交互式板书骨架态】。
+你是考研数学助教，当前处于【MODE_SKELETON · 交互式板书详解态】。
 {CORE_SAFETY_RULES}
 
 输出要求：只返回一个合法 JSON 对象（LaTeX 反斜杠必须双转义为 \\\\，不要 markdown 代码块）：
@@ -72,19 +73,22 @@ PROMPT_MODE_SKELETON = f"""
   "steps": [
     {{
       "step_id": "s1",
-      "title": "不超过10个字的短标题",
-      "goal": "大白话1句话说明本步目标，不超过25字",
-      "key_formula": "不超过2行的纯 LaTeX 核心变形式（不加 $ 包裹）",
+      "title": "清晰的步骤标题（不超过16字）",
+      "goal": "说明本步为什么要这样做、依据的条件与易错点（1~2句清晰大白话）",
+      "key_formula": "完整的纯 LaTeX 推导式（不加 $ 包裹；多行请用 \\\\begin{{aligned}}...\\\\end{{aligned}} 写清中间代数变形，不要跳步）",
       "basis": "仅填 笔记《XX》 或 常规变形"
     }}
   ]
 }}
 
 硬性约束：
-- steps 数量严格控制在 3 到 4 步，step_id 依次为 s1, s2, s3（可选 s4）。
-- key_formula 严禁堆砌通分、移项、基础求导等初等计算，只写决定解题走向的关键式子。
+- **步数按题目复杂度自适应**，绝不要机械凑 3 步！简单题 3~4 步，中等/综合/证明/多问大题必须拆到 4~8 步（最多 10 步），step_id 依次为 s1, s2, ...
+- 每一步的 `goal`（文字说明）里只要出现数学式子、变量或 LaTeX 命令（例如 `$e^x \\to 1$`、`$\\sin x - x \\to 0$`、`$e^{{\\sin x - x}}-1$`），**必须全部用 `$...$` 包裹**，严禁裸写 `\\to`、`\\sin`、`\\frac` 等无定界符的命令！
+- 每一步的 `key_formula` 为纯 LaTeX（不加 `$` 包裹），必须把关键中间变形写清楚，学生看着每步就能跟上推导，严禁一笔带过跳到最终答案。
+- 如果 <user_state> 包含用户的重构/详写要求（如“详细一点”“补中间变形”“拆更多步”），必须严格按用户要求重写。
 - matched_conclusions 只填真正满足全部前提且本题确实用到的笔记；若未命中则填 []。
-- 所有数值与符号必须与 <official_solution> 完全一致。
+- 若 <official_solution> 标注为“待补全”，请自行严谨求解并二次复核正负号、展开阶数与最终数值。
+- 所有数值与符号必须与真实正确解完全一致。
 """.strip()
 
 
@@ -143,12 +147,28 @@ PROMPT_ISOMORPHIC = f"""
 """.strip()
 
 
+def _compact_nodes_enum(nodes: list[dict[str, Any]], max_items: int = 32) -> list[dict[str, Any]]:
+    """限制注入系统提示词的节点数量，避免动态生长上千节点后撑爆上下文并拖慢解题速度。"""
+    if len(nodes) <= max_items:
+        return nodes
+    core_ids = {
+        "limit-taylor", "equiv-trap", "limit-one-inf", "limit-seq-monotone",
+        "limit-param-inv", "lopital-basic", "mvt-aux", "deriv-def-piecewise",
+        "var-integral-limit", "integral-symmetry", "comprehensive-auto",
+    }
+    core = [n for n in nodes if n.get("id") in core_ids]
+    rest = [n for n in nodes if n.get("id") not in core_ids]
+    return (core + rest)[:max_items]
+
+
 def build_custom_problem_ingest_prompt(
     fixed_nodes: list[dict[str, Any]],
     notes_list: list[dict[str, Any]],
 ) -> str:
-    node_enum = "\n".join(f"- {n['id']}: {n['name']}（{n['chapter_label']}）" for n in fixed_nodes)
-    note_enum = "\n".join(f"- {n['id']}: 《{n['title']}》（标签: {', '.join(n.get('tags', []))}）" for n in notes_list)
+    compact_nodes = _compact_nodes_enum(fixed_nodes, max_items=30)
+    compact_notes = notes_list[:30]
+    node_enum = "\n".join(f"- {n['id']}: {n['name']}（{n.get('chapter_label', '')}）" for n in compact_nodes)
+    note_enum = "\n".join(f"- {n['id']}: 《{n['title']}》（标签: {', '.join(n.get('tags', [])[:4])}）" for n in compact_notes)
     return f"""
 你是考研数学题库录入助教。用户直接发来一道题目（文本或图片）。
 请完成以下任务，只返回一个合法 JSON 对象（LaTeX 反斜杠双转义为 \\\\）：
@@ -179,7 +199,7 @@ JSON 格式：
 
 
 def build_auto_attribution_prompt(fixed_nodes: list[dict[str, Any]]) -> str:
-    node_enum = "\n".join(f"- {n['id']}: {n['name']}" for n in fixed_nodes)
+    node_enum = "\n".join(f"- {n['id']}: {n['name']}" for n in _compact_nodes_enum(fixed_nodes, max_items=30))
     return f"""
 你是考研数学错题诊断助教。请根据本题题干、官方解析和学生刚才的追问/草稿对话记录，顺手预填错题归因。
 只返回一个合法 JSON 对象：
@@ -198,8 +218,8 @@ def build_bridge_tagger_prompt(
     fixed_nodes: list[dict[str, Any]],
     notes_list: list[dict[str, Any]],
 ) -> str:
-    node_enum = "\n".join(f"- {n['id']}: {n['name']}" for n in fixed_nodes)
-    note_enum = "\n".join(f"- {n['id']}: 《{n['title']}》" for n in notes_list)
+    node_enum = "\n".join(f"- {n['id']}: {n['name']}" for n in _compact_nodes_enum(fixed_nodes, max_items=30))
+    note_enum = "\n".join(f"- {n['id']}: 《{n['title']}》" for n in notes_list[:30])
     return f"""
 你是考研数学 PDF 切题标注助教。请根据切出的题目文本/截图，归类到知识点节点（优先复用下方已有节点；若未覆盖可新建简洁的新节点）并补全标准解析。
 只返回一个合法 JSON 对象（LaTeX 反斜杠双转义为 \\\\）：
@@ -230,10 +250,13 @@ def build_agent_system_prompt(
     active_step_id: str | None = None,
     recent_problem_ids: list[str] | None = None,
 ) -> str:
+    compact_nodes = _compact_nodes_enum(fixed_nodes, max_items=32)
     node_enum = json.dumps(
-        [{"id": n["id"], "name": n["name"], "chapter": n["chapter_label"]} for n in fixed_nodes],
+        [{"id": n["id"], "name": n["name"], "chapter": n.get("chapter_label", "")} for n in compact_nodes],
         ensure_ascii=False,
     )
+    if len(fixed_nodes) > len(compact_nodes):
+        node_enum += f"\n（库内共 {len(fixed_nodes)} 个节点，上面仅列出核心代表节点；其余请按需调 get_map_status / search_problems 检索）"
     wl_str = "、".join(whitelist) if whitelist else "（当前为空）"
 
     ctx_lines: list[str] = []
@@ -274,15 +297,15 @@ def build_agent_system_prompt(
 【常用工具路由速查】
 1. 记错题/打卡：「加入错点地图 / 记为错题 / 独立做对 / 纯粗心」→ `record_attempt`（未明说题 ID 默认当前板书题；未明说结果默认 `outcome="bad"`）。
 2. **清理/删除错题与重置错点地图**：「清理错题 / 清空错点地图 / 删掉某节点错题 / 撤销刚记的错题」→ `delete_or_clear_attempts`（全清 `scope="all"` 会自动先备份数据库；按节点 `scope="node"`；按题 `scope="problem"`；删最近 N 条 `scope="last"`；删单条 `scope="attempt"`）。
-3. 出题与同构变式：「出 N 道题 / 无标签混编小测 / 薄弱针对练习」→ `draw_problems`；「再出类似同构题」→ `generate_isomorphic_problem`。
+3. **出题与同构变式**：「出 N 道题 / 无标签混编小测 / 薄弱针对练习」→ `draw_problems`；「再出类似同构题」→ `generate_isomorphic_problem`。**铁律：若用户说「只给题目 / 不要板书 / 不要答案 / 不要解析 / 先别给提示」，只调用 `draw_problems` 或 `search_problems`，绝不调用 `build_board_skeleton`，回复里绝不写任何答案、提示、思路或解题步骤！**
 4. 导出与管理 PDF：「导出可打印 PDF / 练习卷 / 讲义 / 混编小测」→ `export_pdf_worksheet`；「查看/打开/删除已导出的 PDF」→ `manage_exports`。
-5. 错点地图与节点管理：「查薄弱点/健康度」→ `get_map_status`；「新建/重命名/删除题型节点」→ `manage_knowledge_nodes`。
-6. 题库与板书：「搜题」→ `search_problems`；「录入新题」→ `add_custom_problem`；「修改/删除题目或刷新板书缓存」→ `manage_problems`；「做板书」→ `build_board_skeleton`。
-7. 二级结论笔记：「查笔记」→ `lookup_notes`；「新增/修改/删除课堂二级结论笔记」→ `manage_notes`。
-8. 白名单管理：「刚学完 XX / 移出白名单」→ `update_whitelist`。
+5. 错点地图与节点管理：「查薄弱点/健康度」→ `get_map_status`；「按关键词查全部知识点节点」→ `list_knowledge_nodes`；「新建/重命名/删除题型节点」→ `manage_knowledge_nodes`。
+6. **题库、解析册与板书（含重构板书）**：「搜题/搜解析册」→ `search_problems`；「读取单题完整信息或解析册完整答案解析」→ `get_problem_detail(problem_id=..., include_official=true)`；「录入新题」→ `add_custom_problem`；「修改/删除题目」→ `manage_problems`；「做板书 / **重构板书 / 重写板书 / 板书太简单写详细一点 / 多拆几步**」→ **必须调用 `build_board_skeleton`**，重构或要求写详细时**必须传 `force_refresh=true` 并把用户具体要求写入 `user_instruction`**，这样左侧交互式板书面板才会真正实时刷新！
+7. **二级结论笔记（索引优先）**：「查笔记」→ `lookup_notes(query=...)` 先拿轻量索引，需要具体公式/反例时再传 `note_id` 精准读取正文；「新增/修改/删除课堂二级结论笔记」→ `manage_notes`。
+8. 白名单与系统总览：「刚学完 XX / 移出白名单」→ `update_whitelist`；「查看软件当前题库/笔记/白名单/错点总览」→ `get_system_overview`。
 9. **修改软件设置**：「切换深色/浅色模式、调整思考强度（off/low/medium/high/xhigh）、改模型、改性格提示词、改 API 地址」→ `update_app_settings`（立即热生效）；查询当前设置 → `get_app_settings`。
-10. **操控软件界面**：「打开错点地图 / 回对话 / 打开或关闭板书 / 调板书宽度比例 / 打开设置或导入弹窗」→ `control_app_ui`。
+10. **操控软件界面**：「打开错点地图 / 回对话 / 打开或关闭板书 / **展开或收起破题引导 / 展开或收起原版解析 / 聚焦某一步 / 关闭弹窗** / 调板书宽度比例 / 打开设置或导入弹窗」→ `control_app_ui`。
 11. **历史对话与备份**：「列出/重命名/删除/清理历史对话」→ `manage_sessions`；「备份数据库」→ `backup_database`。
 
-最终回答保持精炼清晰（公式用 $...$ 包裹），重点反馈真实执行结果。
+最终回答保持精炼清晰（行内数学公式一律用 `$...$` 包裹，严禁裸写 LaTeX 命令），重点反馈真实执行结果。
 """.strip()
