@@ -203,10 +203,99 @@ def seed_fixed_nodes(db_path: Path | str | None = None) -> int:
     return len(FIXED_NODES)
 
 
-def import_jsonl(jsonl_path: Path | str, db_path: Path | str | None = None) -> int:
+def _jsonl_file_stamp(path: Path) -> tuple[int, int]:
+    """返回 JSONL 文件的 (size, mtime_ns)，用于判断文件是否被改动过。"""
+    st = path.stat()
+    return int(st.st_size), int(st.st_mtime_ns)
+
+
+def _record_imported_jsonl(
+    filename: str,
+    stamp: tuple[int, int],
+    db_path: Path | str | None = None,
+) -> None:
+    from datetime import datetime, timezone
+
+    with get_conn(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO imported_jsonl_files (filename, size, mtime_ns, imported_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(filename) DO UPDATE SET
+              size = excluded.size,
+              mtime_ns = excluded.mtime_ns,
+              imported_at = excluded.imported_at
+            """,
+            (filename, stamp[0], stamp[1], datetime.now(timezone.utc).isoformat()),
+        )
+
+
+def _is_jsonl_already_imported(path: Path, db_path: Path | str | None) -> bool:
+    """P0-5：文件指纹 (size, mtime_ns) 未变即视为已导入，冷重启不得复活被删题或覆盖用户编辑。"""
+    try:
+        stamp = _jsonl_file_stamp(path)
+    except OSError:
+        return False
+    try:
+        with get_conn(db_path) as conn:
+            row = conn.execute(
+                "SELECT size, mtime_ns FROM imported_jsonl_files WHERE filename = ?",
+                (path.name,),
+            ).fetchone()
+    except Exception:
+        return False
+    if not row:
+        return False
+    return int(row["size"] or 0) == stamp[0] and int(row["mtime_ns"] or 0) == stamp[1]
+
+
+def _insert_problem_if_absent(problem: dict[str, Any], *, conn: Any) -> None:
+    """仅当题目不存在时才插入（保住用户删除与用户编辑）。"""
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO problems (
+          id, source, node_id, prereq_tags_json, note_ids_json,
+          stem_md, stem_image, official_solution_md,
+          is_isomorphic, parent_problem_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            problem["id"],
+            problem["source"],
+            problem["node_id"],
+            json.dumps(problem.get("prereq_tags", []), ensure_ascii=False),
+            json.dumps(problem.get("note_ids", []), ensure_ascii=False),
+            problem["stem_md"],
+            problem.get("stem_image"),
+            problem["official_solution_md"],
+            1 if problem.get("is_isomorphic") else 0,
+            problem.get("parent_problem_id"),
+        ),
+    )
+
+
+def import_jsonl(
+    jsonl_path: Path | str,
+    db_path: Path | str | None = None,
+    *,
+    overwrite_existing: bool = True,
+    mark_imported: bool = True,
+) -> int:
+    """
+    导入 JSONL 题库。
+    overwrite_existing=False（冷重启路径）使用 INSERT OR IGNORE：
+    既不复活用户删除过的题目，也不覆盖用户编辑过的题目。
+    """
     path = Path(jsonl_path)
     if not path.exists():
         raise FileNotFoundError(f"JSONL 文件不存在: {path}")
+    # 先采集文件指纹再读取内容，防止导入期间文件被修改导致记录了新指纹却漏导新内容
+    pre_stamp: tuple[int, int] | None = None
+    if mark_imported:
+        try:
+            pre_stamp = _jsonl_file_stamp(path)
+        except OSError:
+            pre_stamp = None
     valid_nodes = {n["id"] for n in FIXED_NODES} | {n["id"] for n in list_nodes(db_path)}
     items_to_insert: list[dict[str, Any]] = []
     for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
@@ -235,7 +324,12 @@ def import_jsonl(jsonl_path: Path | str, db_path: Path | str | None = None) -> i
     if items_to_insert:
         with get_conn(db_path) as conn:
             for item in items_to_insert:
-                insert_problem(item, db_path=db_path, preserve_cache=True, conn=conn)
+                if overwrite_existing:
+                    insert_problem(item, db_path=db_path, preserve_cache=True, conn=conn)
+                else:
+                    _insert_problem_if_absent(item, conn=conn)
+    if mark_imported and pre_stamp is not None:
+        _record_imported_jsonl(path.name, pre_stamp, db_path=db_path)
     return len(items_to_insert)
 
 
@@ -255,9 +349,14 @@ def init_database(
 
     imp_folder = Path(imports_dir) if imports_dir is not None else SETTINGS.imports_dir
     imported = 0
+    skipped_files = 0
     if imp_folder.exists():
         for fp in sorted(imp_folder.glob("*.jsonl")):
-            imported += import_jsonl(fp, db_path=db_path)
+            # P0-5：未改动的 JSONL 冷重启时跳过重导，避免复活被删题 / 覆盖用户编辑
+            if _is_jsonl_already_imported(fp, db_path):
+                skipped_files += 1
+                continue
+            imported += import_jsonl(fp, db_path=db_path, overwrite_existing=False)
 
     seeded_attempts = 0
     if seed_demo_attempts:
@@ -279,6 +378,7 @@ def init_database(
         "nodes_count": nodes_count,
         "problems_imported": imported,
         "seeded_attempts": seeded_attempts,
+        "skipped_jsonl_files": skipped_files,
     }
 
 

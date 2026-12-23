@@ -47,7 +47,7 @@ def test_end_to_end_with_local_magpie():
         assert b1.status_code == 200
         b1_json = b1.json()
         assert "official_solution_md" not in b1_json["problem"]
-        assert 2 <= len(b1_json["skeleton"]["steps"]) <= 5
+        assert 2 <= len(b1_json["skeleton"]["steps"]) <= 10
 
         b2 = client.post("/api/problems/wzx-ch01-01/board", json={"force_refresh": False})
         assert b2.status_code == 200

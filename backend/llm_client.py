@@ -18,13 +18,94 @@ T = TypeVar("T", bound=BaseModel)
 
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 _JSON_OBJ_RE = re.compile(r"\{.*\}", re.DOTALL)
-# 修复 JSON 字符串里未双转义的 LaTeX 反斜杠（如 \frac, \sin, \tan, \to, \alpha, \ln, \right）
-# 合法 JSON 转义只有 \" \\ \/ \b \f \n \r \t \uXXXX；
-# 但 \frac, \tan, \theta, \times, \to, \right, \beta, \ne, \nabla 等极易被误判为 \f/\t/\r/\b/\n，
-# 因此当 \ 后紧跟至少 2 个字母（如 \frac, \tan, \sin, \right, \neq, \beta）或非合法转义字符时进行双转义。
-_BAD_LATEX_ESCAPE_RE = re.compile(
-    r'\\(?!["\\/]|u[0-9a-fA-F]{4}|[bfnrt](?![a-zA-Z]))'
-)
+
+# JSON 字符串字面量（支持 \" 与 \\ 转义）
+_JSON_STRING_LITERAL_RE = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
+# 字符串内部的一次性转义扫描：`\\.` 把已转义的 \\ 当作整体消费，绝不重复转义
+_ESCAPE_TOKEN_RE = re.compile(r"\\.", re.DOTALL)
+# 合法 JSON 转义（不含需要语义判断的 \f \t \r \b \n 以及需 4 位十六进制校验的 \u）
+_LEGAL_SIMPLE_ESCAPES = frozenset('"\\/')
+_HEX4_RE = re.compile(r"[0-9a-fA-F]{4}")
+# 这些字母本身是合法 JSON 转义，但紧跟 LaTeX 命令名时几乎一定是被误解析的 LaTeX 命令
+_LATEX_AMBIGUOUS_ESCAPES = frozenset("ftrbn")
+_LATEX_COMMAND_STEMS: dict[str, tuple[str, ...]] = {
+    "f": ("frac", "forall", "flat", "frown", "fbox"),
+    "t": (
+        "tan", "tanh", "tau", "text", "textbf", "textit", "textrm", "theta", "tilde",
+        "times", "to", "top", "triangle", "tfrac", "tiny",
+    ),
+    "r": (
+        "right", "rangle", "rceil", "rfloor", "rho", "rightarrow", "Rightarrow",
+        "rm", "root", "ref",
+    ),
+    "b": (
+        "beta", "bar", "begin", "big", "Big", "bigg", "Bigg", "binom", "bmod",
+        "bot", "bullet", "bf", "boxed", "boldsymbol",
+    ),
+    "n": (
+        "nabla", "natural", "ne", "neq", "neg", "ni", "not", "nu", "nless",
+        "ngtr", "nmid", "newline",
+    ),
+}
+
+
+def _looks_like_latex_command(text: str, pos: int, letter: str) -> bool:
+    """判断 text[pos:] 处是否是以 letter 开头的合法 LaTeX 命令（以便把 \\X 救回 \\\\X）。"""
+    stems = _LATEX_COMMAND_STEMS.get(letter)
+    if not stems:
+        return False
+    rest = text[pos:]
+    for stem in stems:
+        if rest.startswith(stem):
+            after = rest[len(stem):]
+            # 命令名后必须是结束符（非字母），避免误伤 "Next line" 这类自然英文
+            if not after or not after[0].isalpha():
+                return True
+    return False
+
+
+def _repair_onepass(text: str) -> str:
+    """一次性修复 JSON 字符串里未双转义的 LaTeX 反斜杠（绝不二次转义已正确的 \\\\）。"""
+    out: list[str] = []
+    pos = 0
+    for m in _ESCAPE_TOKEN_RE.finditer(text):
+        start = m.start()
+        if start != pos:
+            out.append(text[pos:start])
+        token = m.group(0)
+        nxt = token[1]
+        if nxt in _LEGAL_SIMPLE_ESCAPES:
+            out.append(token)
+        elif nxt == "u":
+            if _HEX4_RE.fullmatch(text[start + 2 : start + 6]):
+                out.append(token)
+            else:
+                out.append("\\\\u")
+        elif nxt in _LATEX_AMBIGUOUS_ESCAPES:
+            if _looks_like_latex_command(text, start + 1, nxt):
+                out.append("\\\\" + nxt)
+            else:
+                out.append(token)
+        else:
+            # 非法 JSON 转义（\lim \sin \left \alpha \cdot \, \{ \| 等）统一双写
+            out.append("\\\\" + nxt)
+        pos = m.end()
+    if pos < len(text):
+        out.append(text[pos:])
+    return "".join(out)
+
+
+def repair_latex_in_json_strings(text: str) -> str:
+    """只修复 JSON 字符串字面量内部的 LaTeX 反斜杠，字符串外的结构不动。"""
+    parts: list[str] = []
+    last = 0
+    for m in _JSON_STRING_LITERAL_RE.finditer(text):
+        start, end = m.start(), m.end()
+        parts.append(text[last:start])
+        parts.append('"' + _repair_onepass(text[start + 1 : end - 1]) + '"')
+        last = end
+    parts.append(text[last:])
+    return "".join(parts)
 
 
 def strip_json_fences(raw: str) -> str:
@@ -39,35 +120,35 @@ def strip_json_fences(raw: str) -> str:
 
 
 def parse_json_with_latex_repair(raw: str) -> dict[str, Any]:
-    """解析模型返回 JSON，并自动容错未双转义的 LaTeX 反斜杠。"""
+    """
+    解析模型返回 JSON，并自动容错未双转义的 LaTeX 反斜杠。
+
+    修复要点（P0-4）：
+    1. 不再无条件先 `json.loads(cleaned)`，否则 "\frac{1}{2}" 会被静默解成 "\x0crac{1}{2}"、
+       "\beta" -> "\x08eta"、"\right)" -> "\right)"、"\tan" -> "\tan"、"\neq" -> "\neq"。
+    2. 先对 JSON 字符串字面量做一次性（one-pass）反斜杠修复：`\\.` 作为整体消费，
+       已正确转义的 `\\`（如 aligned 换行、`\\frac`）绝不会被二次转义。
+    3. 仍无法解析时，再逐级容错（修复后整体再试 / 按字符串字面量重写后再试）。
+    """
     cleaned = strip_json_fences(raw)
+    repaired = repair_latex_in_json_strings(cleaned)
+
+    for candidate in (repaired, cleaned):
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
+
+    # 兜底：逐字符再修一遍已修复结果的残缺转义（例如模型把 JSON 结构本身也写坏了）
     try:
-        parsed = json.loads(cleaned)
+        parsed = json.loads(repair_latex_in_json_strings(repaired))
         if isinstance(parsed, dict):
             return parsed
-    except json.JSONDecodeError:
-        pass
-
-    repaired = _BAD_LATEX_ESCAPE_RE.sub(r"\\\\", cleaned)
-    try:
-        parsed = json.loads(repaired)
-        if isinstance(parsed, dict):
-            return parsed
-    except json.JSONDecodeError:
-        pass
-
-    # 第二重容错：连 \f, \t, \r, \b, \n 后接字母的情况也全部按原字符双转义
-    def _escape_string_literals(match: re.Match[str]) -> str:
-        inner = match.group(1)
-        # 仅将反斜杠后跟字母序列（LaTeX 命令）或非法转义字符双转义
-        fixed = re.sub(r'\\(?=[a-zA-Z]{2,}|[^"\\/bfnrtu])', r"\\\\", inner)
-        return f'"{fixed}"'
-
-    repaired2 = re.sub(r'"((?:[^"\\]|\\.)*)"', _escape_string_literals, cleaned, flags=re.DOTALL)
-    parsed = json.loads(repaired2)
-    if not isinstance(parsed, dict):
-        raise ValueError("模型返回的 JSON 顶层不是对象")
-    return parsed
+    except json.JSONDecodeError as err:
+        raise ValueError(f"模型返回的 JSON 无法解析: {err}") from err
+    raise ValueError("模型返回的 JSON 顶层不是对象")
 
 
 def encode_image_to_data_url(image_input: Path | str | bytes, max_side: int = 1600) -> str:
@@ -181,6 +262,9 @@ class LLMClient:
                         p1["max_tokens"] = max(p1["max_tokens"], 3600)
                     elif effort == "high":
                         p1["max_tokens"] = max(p1["max_tokens"], 2400)
+                    elif effort == "medium":
+                        # P1-2：medium 推理同样会吃掉大量输出 token，必须给足预算避免截断
+                        p1["max_tokens"] = max(p1["max_tokens"], 1600)
                 candidates.append(p1)
                 if effort == "xhigh":
                     p_high = dict(base_payload)
@@ -211,6 +295,10 @@ class LLMClient:
                         if net_try < 1:
                             await asyncio.sleep(0.8)
                             continue
+                        # P1-3：重试仍超时/网络错误时，若还有降级候选（如关闭 reasoning_effort）
+                        # 必须 break 尝试下一个候选，而不是直接把异常抛给前端。
+                        if idx < len(candidates) - 1:
+                            break
                         raise
                     if resp.status_code in (429, 500, 502, 503, 504) and net_try < 1:
                         last_exc = httpx.HTTPStatusError(

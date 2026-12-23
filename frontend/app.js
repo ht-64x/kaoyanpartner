@@ -19,8 +19,9 @@
     boardRatio: "ys_board_ratio",
   };
 
-  function readLocal(key, fallback = null) {
+  function safeStorageGet(key, fallback = null) {
     try {
+      if (typeof localStorage === "undefined") return fallback;
       const val = localStorage.getItem(key);
       return val !== null ? val : fallback;
     } catch (_e) {
@@ -28,11 +29,36 @@
     }
   }
 
-  function writeLocal(key, value) {
+  function safeStorageSet(key, value) {
     try {
+      if (typeof localStorage === "undefined") return false;
       if (value === null || value === undefined || value === "") localStorage.removeItem(key);
       else localStorage.setItem(key, String(value));
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function safeStorageRemove(key) {
+    try {
+      if (typeof localStorage !== "undefined") localStorage.removeItem(key);
     } catch (_e) {}
+  }
+
+  function cacheSettingsSafely(cfg) {
+    if (!cfg || typeof cfg !== "object") return;
+    const clean = Object.assign({}, cfg);
+    delete clean.llm_api_key;
+    writeLocal(STORAGE_KEYS.settings, JSON.stringify(clean));
+  }
+
+  function readLocal(key, fallback = null) {
+    return safeStorageGet(key, fallback);
+  }
+
+  function writeLocal(key, value) {
+    safeStorageSet(key, value);
   }
 
   const NEW_CHAT_SENTINEL = "__new__";
@@ -106,11 +132,36 @@
   function closeModal(id) {
     const bd = typeof id === "string" ? $(id) : id;
     if (!bd || bd.classList.contains("hidden")) return;
+    if (bd.id === "modal-import") {
+      importPollSeq += 1;
+    }
     bd.classList.add("is-leaving");
     setTimeout(() => {
       bd.classList.add("hidden");
       bd.classList.remove("is-leaving", "is-entering");
     }, 210);
+  }
+
+  function encodeAssetPath(relPath) {
+    const raw = String(relPath || "").trim();
+    if (!raw) return "";
+    if (/^(?:https?:|data:|blob:)/i.test(raw)) return raw;
+    const normalized = raw.replace(/\\/g, "/").replace(/^\/+/, "");
+    return normalized
+      .split("/")
+      .map((seg) => encodeURIComponent(seg))
+      .join("/");
+  }
+
+  function stripLeakedToolMarkup(rawText) {
+    let s = String(rawText || "");
+    if (!s) return s;
+    s = s.replace(
+      /<\s*[｜|]{1,2}\s*DSML\s*[｜|]{1,2}[\s\S]*?(?:<\/\s*[｜|]{1,2}\s*DSML\s*[｜|]{1,2}[^>]*>|$)/gi,
+      ""
+    );
+    s = s.replace(/<\/?\s*[｜|]{1,2}\s*DSML\s*[｜|]{1,2}[^>]*>/gi, "");
+    return s;
   }
 
   function escapeHtml(str) {
@@ -143,31 +194,67 @@
   }
 
   function wrapBareLatex(segment) {
-    // 兜底修复模型在正文/goal 中漏写 $...$ 的裸 LaTeX 片段（按中文/全角标点边界切分，避免截断花括号或括号）
+    // 兜底修复模型在正文/goal 中漏写 $...$ 的裸 LaTeX 片段
+    // 绝不吞并 Markdown **加粗**、`行内代码`、英文长句或 Windows 路径
     if (!segment || !segment.includes("\\")) return segment;
-    return segment.replace(
-      /[A-Za-z0-9\\{}()\[\]^_+\-*/=<>.,:|!' ]*\\[a-zA-Z]{2,}[A-Za-z0-9\\{}()\[\]^_+\-*/=<>.,:|!' ]*/g,
-      (raw) => {
-        const trimmed = raw.trim();
-        if (!trimmed || !/\\[a-zA-Z]{2,}/.test(trimmed)) return raw;
-        // 跳过 Windows 文件路径（如 C:\Users\...）或夹杂普通英文长句的文本
-        if (/[A-Za-z]:\\/.test(trimmed)) return raw;
-        const strippedCmds = trimmed.replace(/\\[a-zA-Z]+/g, "");
-        if (/[A-Za-z]{4,}\s+[A-Za-z]{3,}/.test(strippedCmds)) return raw;
-        const lead = raw.slice(0, raw.indexOf(trimmed));
-        const trail = raw.slice(raw.indexOf(trimmed) + trimmed.length);
-        // 剥离尾部不属于公式的英文句点/逗号/冒号（保持括弧配对）
-        const cleanEnd = trimmed.replace(/[.,;:]+$/, (p) => {
-          return p.length > 0 && !/[\}\)]$/.test(trimmed.slice(0, -p.length)) ? p : "";
-        });
-        const tailPunct = trimmed.slice(cleanEnd.length);
-        return `${lead}$${cleanEnd}$${tailPunct}${trail}`;
-      }
-    );
+    const PROSE_WORDS_RE =
+      /(?:^|[\s,;:])(?:when|where|if|then|since|note|for|with|let|and|or|that|this|which|because|therefore|hence|thus|such|from|into|here|there|given|find|prove|show|compute|evaluate)\b/i;
+
+    // 先按 Markdown 粗体/行内代码/明显英文前缀标点拆段，避免裸 LaTeX 跨过 ** 或 "Note: "
+    return segment
+      .split(/(\*\*|`|[A-Za-z]{2,}:\s+)/g)
+      .map((chunk) => {
+        if (!chunk || chunk === "**" || chunk === "`" || /^[A-Za-z]{2,}:\s+$/.test(chunk)) {
+          return chunk;
+        }
+        if (!chunk.includes("\\")) return chunk;
+        return chunk.replace(
+          /[A-Za-z0-9\\{}()\[\]^_+\-*/=<>.,:|!' ]*\\[a-zA-Z]{2,}[A-Za-z0-9\\{}()\[\]^_+\-*/=<>.,:|!' ]*/g,
+          (raw) => {
+            const trimmed = raw.trim();
+            if (!trimmed || !/\\[a-zA-Z]{2,}/.test(trimmed)) return raw;
+            // 跳过 Windows 文件路径（如 C:\Users\...）
+            if (/[A-Za-z]:\\/.test(trimmed)) return raw;
+            const lead = raw.slice(0, raw.indexOf(trimmed));
+            const trail = raw.slice(raw.indexOf(trimmed) + trimmed.length);
+
+            // 若片段末尾拖带了 ", when x->0" / " where ..." 等英文说明，切回末尾非公式文字
+            let core = trimmed;
+            let suffixProse = "";
+            const proseSplit = core.match(/([,;:]?\s+(?:when|where|if|then|since|for|with|and|or|whereby|such\s+that)\b[\s\S]*)$/i);
+            if (proseSplit && /\\[a-zA-Z]{2,}/.test(core.slice(0, proseSplit.index))) {
+              suffixProse = proseSplit[1];
+              core = core.slice(0, proseSplit.index).trimEnd();
+            }
+
+            // 同样剥离前导普通英文说明词（如 "if \lim..."）
+            let prefixProse = "";
+            const leadProse = core.match(/^((?:if|when|where|since|let|for|then|note)\s+)/i);
+            if (leadProse && /\\[a-zA-Z]{2,}/.test(core.slice(leadProse[1].length))) {
+              prefixProse = leadProse[1];
+              core = core.slice(leadProse[1].length).trimStart();
+            }
+
+            const strippedCmds = core.replace(/\\[a-zA-Z]+/g, "");
+            if (/[A-Za-z]{4,}\s+[A-Za-z]{3,}/.test(strippedCmds) || PROSE_WORDS_RE.test(strippedCmds)) {
+              return raw;
+            }
+            if (!core || !/\\[a-zA-Z]{2,}/.test(core)) return raw;
+
+            // 剥离尾部不属于公式的英文句点/逗号/冒号（保持括弧配对）
+            const cleanEnd = core.replace(/[.,;:]+$/, (p) => {
+              return p.length > 0 && !/[\}\)]$/.test(core.slice(0, -p.length)) ? p : "";
+            });
+            const tailPunct = core.slice(cleanEnd.length);
+            return `${lead}${prefixProse}$${cleanEnd}$${tailPunct}${suffixProse}${trail}`;
+          }
+        );
+      })
+      .join("");
   }
 
   function mdToSafeHtml(rawText) {
-    const text = String(rawText || "").replace(/\r\n/g, "\n");
+    const text = stripLeakedToolMarkup(rawText).replace(/\r\n/g, "\n");
     const codeTokens = [];
     const mathTokens = [];
 
@@ -184,9 +271,29 @@
     });
 
     // 2. 保护已有 LaTeX 公式块，避免 Markdown 转换破坏 _ / * / \
+    // 兼容 "$ a_1 + b_2 $" 这类内侧带空格的公式，同时不误伤 "$5 and $10" 这类货币文本
+    const looksLikeSpacedMath = (inner) => {
+      const t = inner.trim();
+      if (!t) return false;
+      if (/[\\_^={}]/.test(t)) return true;
+      if (/[+\-*/=<>]/.test(t) && !/^\d+(?:\.\d+)?\s+[a-zA-Z]{2,}/.test(t)) return true;
+      return false;
+    };
+
     protectedText = protectedText.replace(
-      /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+(?<!\s)\$)/g,
+      /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+(?<!\s)\$|\$\s+(?:\\.|[^$\\\n])+?\s+\$)/g,
       (match) => {
+        if (match.startsWith("$ ") && match.endsWith(" $")) {
+          const inner = match.slice(1, -1);
+          if (!looksLikeSpacedMath(inner)) return match;
+          const idx = mathTokens.length;
+          mathTokens.push(`$${inner.trim()}$`);
+          return `@@MATH_${idx}@@`;
+        }
+        // 避免误伤 "$5 and $10" 这种货币组合（无空格开头的 "$5 and $10" 会从第一个 $ 匹配到第二个 $）
+        if (match.startsWith("$") && !match.startsWith("$$") && /^\$\d+(?:\.\d+)?\s+[A-Za-z\u4e00-\u9fa5]/.test(match)) {
+          return match;
+        }
         const idx = mathTokens.length;
         mathTokens.push(match);
         return `@@MATH_${idx}@@`;
@@ -417,23 +524,33 @@
     renderBoardReopenBar();
   }
 
+  let boardLoadSeq = 0;
+  let importPollSeq = 0;
+
   async function requestBoardForProblem(problemId) {
-    if (!problemId || state.loadingBoard) return;
+    if (!problemId) return;
+    const reqSeq = ++boardLoadSeq;
+    const originSessionId = state.sessionId;
     state.loadingBoard = true;
     showToast("正在加载分步交互式板书...");
     try {
       const data = await apiFetch(`/api/problems/${encodeURIComponent(problemId)}/board`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ force_refresh: false, session_id: state.sessionId }),
+        body: JSON.stringify({ force_refresh: false, session_id: originSessionId }),
       });
+      if (reqSeq !== boardLoadSeq || state.sessionId !== originSessionId) return;
       switchView("chat");
       openBoardWithData(data.problem, data.skeleton, data.matched_notes);
       showToast(data.cached ? "已展开缓存的交互式板书" : "已在左侧生成交互式板书");
     } catch (err) {
-      showToast(`板书生成失败：${err.message}`);
+      if (reqSeq === boardLoadSeq) {
+        showToast(`板书生成失败：${err.message}`);
+      }
     } finally {
-      state.loadingBoard = false;
+      if (reqSeq === boardLoadSeq) {
+        state.loadingBoard = false;
+      }
     }
   }
 
@@ -539,9 +656,10 @@
     const hasCleanText = stemText.length >= 6 && !stemText.includes("请查看题目截图");
     setRichMathContent(stemEl, stemText);
     if (prob.stem_image) {
+      const imgUrl = `/data/images/${encodeAssetPath(prob.stem_image)}`;
       if (!hasCleanText) {
         const img = document.createElement("img");
-        img.src = `/data/images/${prob.stem_image}`;
+        img.src = imgUrl;
         img.alt = "题目截图";
         stemEl.appendChild(img);
       } else {
@@ -550,7 +668,7 @@
         toggleBtn.className = "board-ref-toggle";
         toggleBtn.textContent = "查看原卷页面（核对原图）";
         const refImg = document.createElement("img");
-        refImg.src = `/data/images/${prob.stem_image}`;
+        refImg.src = imgUrl;
         refImg.alt = "原卷页面参考";
         refImg.className = "board-ref-img hidden";
         refImg.loading = "lazy";
@@ -581,6 +699,11 @@
     renderBoardAuxPanels();
 
     const steps = (state.boardSkeleton && state.boardSkeleton.steps) || [];
+    // 若板书刷新后旧 activeStepId 已不存在于新步骤，清空失效聚焦避免错步追问
+    if (state.activeStepId && !steps.some((s, i) => (s.step_id || `s${i + 1}`) === state.activeStepId)) {
+      state.activeStepId = (steps[0] && (steps[0].step_id || "s1")) || null;
+      renderAnchorChip();
+    }
     const listEl = $("board-steps");
     listEl.innerHTML = "";
     steps.forEach((step, idx) => {
@@ -904,7 +1027,7 @@
             setRichMathContent(stem, pStemText);
             if (p.stem_image && !pHasText) {
               const img = document.createElement("img");
-              img.src = `/data/images/${p.stem_image}`;
+              img.src = `/data/images/${encodeAssetPath(p.stem_image)}`;
               img.alt = "题目截图";
               stem.appendChild(img);
             }
@@ -1101,7 +1224,7 @@
 
       if (res.settings_updated) {
         fillSettingsForm(res.settings_updated);
-        writeLocal(STORAGE_KEYS.settings, JSON.stringify(res.settings_updated));
+        cacheSettingsSafely(res.settings_updated);
       }
 
       if (res.recorded_attempts && res.recorded_attempts.length > 0) {
@@ -1627,7 +1750,7 @@
     try {
       const cfg = await apiFetch("/api/settings");
       fillSettingsForm(cfg);
-      writeLocal(STORAGE_KEYS.settings, JSON.stringify(cfg));
+      cacheSettingsSafely(cfg);
     } catch (_err) {
       // 后端短暂不可达时不阻断弹窗显示
     }
@@ -1720,7 +1843,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      writeLocal(STORAGE_KEYS.settings, JSON.stringify(res.settings || payload));
+      cacheSettingsSafely(res.settings || payload);
       closeModal("modal-settings");
       showToast("设置已保存并立即生效");
     } catch (err) {
@@ -1734,6 +1857,7 @@
   // 教材 / 套题导入弹窗
   // =====================================================
   function openImportModal(kind) {
+    importPollSeq += 1;
     state.importKind = kind;
     state.importFile = null;
     $("import-file-input").value = "";
@@ -1833,6 +1957,8 @@
       showToast("请先选择要导入的文件");
       return;
     }
+    const pollSeq = ++importPollSeq;
+    const importKind = state.importKind;
     const btn = $("btn-submit-import");
     const resEl = $("import-result");
     btn.disabled = true;
@@ -1841,8 +1967,8 @@
 
     const formData = new FormData();
     formData.append("file", state.importFile);
-    formData.append("kind", state.importKind);
-    if (state.importKind === "textbook") {
+    formData.append("kind", importKind);
+    if (importKind === "textbook") {
       formData.append("auto_extract", String($("opt-auto-extract").checked));
     } else {
       formData.append("pdf_mode", $("opt-pdf-mode").value);
@@ -1854,7 +1980,7 @@
         typeof data.success_rate === "number" && data.total_pages
           ? `（共 ${data.total_pages} 页 · 成功率 ${data.success_rate}%${data.workers_used ? ` · ${data.workers_used} 核` : ""}）`
           : "";
-      if (state.importKind === "textbook") {
+      if (importKind === "textbook") {
         const titles = (data.note_titles || []).slice(0, 5).map((t) => `《${t}》`).join("、");
         resEl.innerHTML = `<strong>导入成功！</strong>已注入 <strong>${data.notes_added}</strong> 条二级结论笔记${escapeHtml(rateStr)}（总计 ${data.total_notes_count} 条）。<br/>文件：<code>${escapeHtml(data.saved_file)}</code>${titles ? `<br/>示例：${escapeHtml(titles)}` : ""}`;
         showToast(`教材二级结论已注入（+${data.notes_added} 条）`);
@@ -1871,10 +1997,22 @@
 
     try {
       const job = await apiFetch("/api/import/jobs", { method: "POST", body: formData });
+      if (pollSeq !== importPollSeq) return;
       const jobId = job.job_id;
-      while (true) {
+      let transientErrors = 0;
+      while (pollSeq === importPollSeq) {
         await new Promise((resolve) => setTimeout(resolve, 900));
-        const status = await apiFetch(`/api/import/jobs/${encodeURIComponent(jobId)}`);
+        if (pollSeq !== importPollSeq) return;
+        let status;
+        try {
+          status = await apiFetch(`/api/import/jobs/${encodeURIComponent(jobId)}`);
+          transientErrors = 0;
+        } catch (pollErr) {
+          transientErrors += 1;
+          if (transientErrors >= 3) throw pollErr;
+          continue;
+        }
+        if (pollSeq !== importPollSeq) return;
         const p = status.progress || {};
         if (status.status === "running") {
           const etaText = p.eta_s > 0 ? ` · 预计剩余 ${Math.round(p.eta_s)}s` : "";
@@ -1888,10 +2026,13 @@
         break;
       }
     } catch (err) {
+      if (pollSeq !== importPollSeq) return;
       resEl.classList.add("is-error");
       resEl.textContent = `导入失败：${err.message}`;
     } finally {
-      btn.disabled = false;
+      if (pollSeq === importPollSeq) {
+        btn.disabled = false;
+      }
     }
   }
 
@@ -1980,7 +2121,7 @@
         try {
           const cached = JSON.parse(readLocal(STORAGE_KEYS.settings) || "{}");
           cached.theme = chosen;
-          writeLocal(STORAGE_KEYS.settings, JSON.stringify(cached));
+          cacheSettingsSafely(cached);
         } catch (_e) {}
         apiFetch("/api/settings", {
           method: "PUT",

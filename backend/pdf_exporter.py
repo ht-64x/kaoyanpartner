@@ -33,21 +33,29 @@ _MATH_PROTECT_RE = re.compile(
 
 
 def _md_to_print_html(raw_text: str) -> str:
-    """安全转义并保留 LaTeX 块与基础加粗/换行，供离线 KaTeX 自动渲染。"""
+    """安全转义并保留代码片段、LaTeX 块与基础加粗/换行，供离线 KaTeX 自动渲染。"""
     text = str(raw_text or "").strip()
-    tokens: list[str] = []
+    code_tokens: list[str] = []
+    math_tokens: list[str] = []
 
-    def _stash(m: re.Match[str]) -> str:
-        idx = len(tokens)
-        tokens.append(m.group(0))
+    def _stash_code(m: re.Match[str]) -> str:
+        idx = len(code_tokens)
+        code_tokens.append(m.group(1))
+        return f"@@CODE_{idx}@@"
+
+    def _stash_math(m: re.Match[str]) -> str:
+        idx = len(math_tokens)
+        math_tokens.append(m.group(0))
         return f"@@MATH_{idx}@@"
 
-    protected = _MATH_PROTECT_RE.sub(_stash, text)
+    # 先保护行内代码，防止 `$a$` 被误提取为数学公式
+    protected = re.sub(r"`([^`]+)`", _stash_code, text)
+    protected = _MATH_PROTECT_RE.sub(_stash_math, protected)
     escaped = html_lib.escape(protected)
     escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
-    escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
     escaped = escaped.replace("\n", "<br/>")
-    return re.sub(r"@@MATH_(\d+)@@", lambda m: html_lib.escape(tokens[int(m.group(1))]), escaped)
+    escaped = re.sub(r"@@CODE_(\d+)@@", lambda m: f"<code>{html_lib.escape(code_tokens[int(m.group(1))])}</code>", escaped)
+    return re.sub(r"@@MATH_(\d+)@@", lambda m: html_lib.escape(math_tokens[int(m.group(1))]), escaped)
 
 
 def _image_to_data_uri(stem_image: str | None) -> str | None:

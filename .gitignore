@@ -12,6 +12,8 @@ data/user_settings.json
 data/app.log
 data/webview_cache/
 data/notes/_index.json
+data/imports/_checkpoints/
+data/imports/_page_cache/
 data/kaoyan.db
 data/kaoyan.db-journal
 data/kaoyan.db-wal

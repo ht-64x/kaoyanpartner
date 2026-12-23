@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -341,7 +342,8 @@ def convert_bundle_to_jsonl(
 def _export_native_temp_db_to_bundle(temp_db: Path, temp_assets_dir: Path, out_bundle: Path) -> None:
     """将 ingest_native.py 写入隔离临时 SQLite 的题目打包为统一 scan_bundle_v1。"""
     questions: list[dict[str, Any]] = []
-    with sqlite3.connect(str(temp_db)) as conn:
+    # P1-1：使用 closing 立即释放 Windows SQLite 文件句柄（with sqlite3.connect 只提交不关闭）
+    with contextlib.closing(sqlite3.connect(str(temp_db))) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute("SELECT * FROM questions ORDER BY page, y_start").fetchall()
         for r in rows:

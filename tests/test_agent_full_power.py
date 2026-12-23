@@ -190,6 +190,7 @@ def test_agent_full_tools_registered_and_ui_control_executes():
 def test_problem_only_hard_block_and_expanded_agent_tools():
     from backend.agent import _execute_tool_call, _wants_problem_only, AGENT_TOOLS
 
+    init_database(seed_demo_attempts=False)
     tool_names = {t["function"]["name"] for t in AGENT_TOOLS}
     for required in ("get_problem_detail", "list_knowledge_nodes", "get_system_overview", "control_app_ui"):
         assert required in tool_names

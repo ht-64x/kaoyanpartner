@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import os
 import re
 import subprocess
@@ -59,8 +60,9 @@ app = FastAPI(title="研数 AI · 考研数学极简定制学习系统", version
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    # P0-6：仅允许本机回环地址来源，且不携带凭证（禁止 allow_origins=["*"] + credentials）
+    allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -117,8 +119,14 @@ class SettingsModelsRequest(BaseModel):
     llm_api_key: str | None = None
 
 
+_MAX_BASE64_IMAGE_BYTES = 20 * 1024 * 1024
+
+
 def _save_base64_image(data_url_or_b64: str) -> str:
+    """解码前端粘贴/拖入的 base64 图片并校验是真实可解析图片（P2 加固）。"""
     raw = data_url_or_b64.strip()
+    if not raw:
+        raise ValueError("图片数据为空")
     ext = ".png"
     m = _DATA_URL_RE.match(raw)
     if m:
@@ -130,7 +138,23 @@ def _save_base64_image(data_url_or_b64: str) -> str:
     if ext not in _ALLOWED_EXT:
         ext = ".png"
 
-    content = base64.b64decode(b64_data)
+    if len(b64_data) > int(_MAX_BASE64_IMAGE_BYTES * 1.45):
+        raise ValueError("图片大小不能超过 20 MB")
+    content = base64.b64decode(b64_data, validate=False)
+    if not content:
+        raise ValueError("图片数据为空")
+    if len(content) > _MAX_BASE64_IMAGE_BYTES:
+        raise ValueError("图片大小不能超过 20 MB")
+
+    # 必须是能正常打开的真实图片，拒绝伪造/损坏载荷
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(content)) as probe:
+            probe.verify()
+    except Exception as err:
+        raise ValueError(f"不是有效的图片文件: {err}") from err
+
     filename = f"sketch_{uuid.uuid4().hex[:12]}{ext}"
     dest = SETTINGS.sketches_dir / filename
     dest.write_bytes(content)
@@ -153,6 +177,9 @@ async def api_chat(req: ChatRequest) -> dict[str, Any]:
         root_img = SETTINGS.images_dir.resolve()
         if ".." in Path(img_rel).parts or not cand_img.is_relative_to(root_img):
             raise HTTPException(status_code=400, detail="非法的图片路径")
+        # P2：路径合法但文件不存在时立刻报 404，避免后续 AI 阶段才出现难懂报错
+        if not cand_img.is_file():
+            raise HTTPException(status_code=404, detail=f"图片文件不存在: {img_rel}")
         img_rel = cand_img.relative_to(root_img).as_posix()
     if not img_rel and req.image_base64:
         try:
@@ -160,8 +187,23 @@ async def api_chat(req: ChatRequest) -> dict[str, Any]:
         except Exception as err:
             raise HTTPException(status_code=400, detail=f"图片 Base64 解码失败: {err}") from err
 
+    sid = req.session_id or "default"
+    user_display = req.message.strip() or (
+        "上传了一张题目截图" if req.image_intent == "problem" else "上传了一张手写草稿纸"
+    )
+    # P2：先把用户消息落盘（刷新页面不丢用户输入），再调用 LLM
     try:
-        sid = req.session_id or "default"
+        upsert_chat_session(sid, title_hint=user_display, active_problem_id=req.active_problem_id)
+        append_chat_message(
+            sid,
+            "user",
+            user_display,
+            image_url=f"/data/images/{img_rel}" if img_rel else None,
+        )
+    except Exception:
+        pass
+
+    try:
         res = await handle_chat(
             session_id=sid,
             message=req.message,
@@ -173,16 +215,12 @@ async def api_chat(req: ChatRequest) -> dict[str, Any]:
             blind_mode=req.blind_mode,
         )
         # 持久化完整对话记录，刷新页面不丢失（含板书题目信息以支持随时重新进入板书）
-        user_display = req.message.strip() or ("上传了一张题目截图" if req.image_intent == "problem" else "上传了一张手写草稿纸")
         board_prob = res.get("board_problem")
         board_prob_id = (board_prob or {}).get("id") or req.active_problem_id
-        upsert_chat_session(sid, title_hint=user_display, active_problem_id=board_prob_id)
-        append_chat_message(
-            sid,
-            "user",
-            user_display,
-            image_url=f"/data/images/{img_rel}" if img_rel else None,
-        )
+        try:
+            upsert_chat_session(sid, title_hint=user_display, active_problem_id=board_prob_id)
+        except Exception:
+            pass
         append_chat_message(
             sid,
             "assistant",

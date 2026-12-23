@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -18,7 +19,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from backend.config import SETTINGS
-from backend.db import ensure_knowledge_node, ensure_schema, insert_problem, list_nodes
+from backend.db import ensure_knowledge_node, ensure_schema, get_conn, insert_problem, list_nodes
 from backend.importer import FIXED_NODES, import_jsonl, seed_fixed_nodes
 from backend.llm_client import encode_image_to_data_url, llm_client
 from backend.notes_loader import _parse_note_file, load_all_notes
@@ -78,11 +79,11 @@ def _adaptive_dpi(rect_w: float, rect_h: float, target_long_edge: int = 1320) ->
     return max(120, min(220, int(round(raw_dpi))))
 
 
-def _render_page_chunk_worker(args: tuple[str, list[int], str, bool, int]) -> list[dict[str, Any]]:
+def _render_page_chunk_worker(args: tuple[str, list[int], str, bool, int, int]) -> list[dict[str, Any]]:
     """顶层可序列化多进程 worker：逐页提取文字并在需要时渲染压缩 JPEG 落盘。"""
     import pymupdf
 
-    pdf_path_str, page_indices, out_dir_str, render_all, target_long_edge = args
+    pdf_path_str, page_indices, out_dir_str, render_all, target_long_edge, scanned_threshold = args
     out_dir = Path(out_dir_str)
     out_dir.mkdir(parents=True, exist_ok=True)
     results: list[dict[str, Any]] = []
@@ -92,7 +93,7 @@ def _render_page_chunk_worker(args: tuple[str, list[int], str, bool, int]) -> li
             pno = idx + 1
             page = doc[idx]
             text = (page.get_text("text") or "").strip()
-            is_scanned = len(text) < 40
+            is_scanned = len(text) < scanned_threshold
             img_path_str: str | None = None
             if render_all or is_scanned:
                 img_path = out_dir / f"p{pno:04d}.jpg"
@@ -128,6 +129,7 @@ def render_pdf_pages_multiprocess(
     render_all: bool = False,
     target_long_edge: int = 1320,
     max_pages: int | None = None,
+    scanned_threshold: int = 100,
     on_chunk_done: Callable[[int, int], None] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """
@@ -150,7 +152,7 @@ def render_pdf_pages_multiprocess(
         for start in range(0, total_pages, chunk_size)
     ]
     tasks = [
-        (str(pdf_path), ch, str(out_dir), render_all, target_long_edge)
+        (str(pdf_path), ch, str(out_dir), render_all, target_long_edge, scanned_threshold)
         for ch in chunks
     ]
 
@@ -169,13 +171,15 @@ def render_pdf_pages_multiprocess(
                     if on_chunk_done:
                         on_chunk_done(done_count, total_pages)
         except Exception as err:
-            print(f"[WARN] ProcessPoolExecutor 不可用，降级为多线程渲染: {err}", flush=True)
+            print(f"[WARN] ProcessPoolExecutor 不可用，降级为串行渲染: {err}", flush=True)
             pages.clear()
             done_count = 0
             use_process_pool = False
 
     if not use_process_pool:
-        with ThreadPoolExecutor(max_workers=eff_workers) as pool:
+        # P1-10：PyMuPDF C 层并非线程安全；在 frozen EXE 或非多进程降级路径中串行渲染防止崩坏
+        eff_workers = 1
+        with ThreadPoolExecutor(max_workers=1) as pool:
             futures = [pool.submit(_render_page_chunk_worker, t) for t in tasks]
             for fut in as_completed(futures):
                 chunk_res = fut.result()
@@ -535,8 +539,11 @@ async def import_textbook_material(
 
     eff_workers = workers or default_render_workers()
     eff_concurrency = max(1, concurrency or default_ai_concurrency())
-    cache_dir = SETTINGS.imports_dir / "_page_cache" / f"tb_{stem}"
-    ckpt_path = SETTINGS.imports_dir / "_checkpoints" / f"textbook_{stem}.jsonl"
+    # P1-8：追加文件名确定性短哈希，避免纯中文/长前缀同名碰撞；自定义 notes_dir 时不污染默认 imports_dir
+    file_sig = hashlib.sha1(Path(filename).name.encode("utf-8")).hexdigest()[:6]
+    work_base = SETTINGS.imports_dir if notes_dir is None else (target_dir.parent / "_import_work")
+    cache_dir = work_base / "_page_cache" / f"tb_{stem}_{file_sig}"
+    ckpt_path = work_base / "_checkpoints" / f"textbook_{stem}_{file_sig}.jsonl"
 
     try:
         total_hint = _get_pdf_page_count(tmp_pdf)
@@ -593,7 +600,7 @@ async def import_textbook_material(
         # 非 AI 模式：直接落盘全部文字页（绝不截断为前 6 页）
         if not auto_extract:
             raw_notes: list[ExtractedNoteItem] = []
-            short_prefix = _ascii_slug(stem, "tb")[:10]
+            short_prefix = f"{_ascii_slug(stem, 'tb')[:8]}-{file_sig}"
             for p in pages:
                 t = (p.get("text") or "").strip()
                 if len(t) >= 20:
@@ -666,16 +673,17 @@ async def import_textbook_material(
                                 {"page": pno, "ok": False, "skipped": False, "error": str(err)[:300]},
                             )
                         finally:
-                            ok_cnt = sum(1 for e in results_by_page.values() if not e.get("skipped"))
-                            skip_cnt = sum(1 for e in results_by_page.values() if e.get("skipped"))
+                            ok_cnt = sum(1 for p_id, e in results_by_page.items() if p_id <= total_pages and not e.get("skipped"))
+                            skip_cnt = sum(1 for p_id, e in results_by_page.items() if p_id <= total_pages and e.get("skipped"))
                             fail_cnt = len(failed_list)
+                            processed_now = min(total_pages, ok_cnt + skip_cnt + fail_cnt)
                             notes_cnt = sum(len(e.get("notes") or []) for e in results_by_page.values())
                             _emit_progress(
                                 on_progress,
                                 phase="extracting",
                                 total_pages=total_pages,
                                 rendered_pages=total_pages,
-                                processed_pages=ok_cnt + skip_cnt + fail_cnt,
+                                processed_pages=processed_now,
                                 succeeded_pages=ok_cnt,
                                 skipped_pages=skip_cnt,
                                 failed_pages=fail_cnt,
@@ -683,7 +691,7 @@ async def import_textbook_material(
                                 workers=workers_used,
                                 concurrency=conc,
                                 started_at=started_at,
-                                message=f"{label}: {ok_cnt + skip_cnt + fail_cnt}/{total_pages} 页（成功 {ok_cnt} / 跳过 {skip_cnt} / 失败 {fail_cnt}）",
+                                message=f"{label}: {processed_now}/{total_pages} 页（成功 {ok_cnt} / 跳过 {skip_cnt} / 失败 {fail_cnt}）",
                             )
 
                 await asyncio.gather(*(_one(p) for p in todo))
@@ -697,7 +705,7 @@ async def import_textbook_material(
 
         # 汇总并写入标准 4 字段 Markdown
         all_notes_items: list[ExtractedNoteItem] = []
-        short_prefix = _ascii_slug(stem, "tb")[:10]
+        short_prefix = f"{_ascii_slug(stem, 'tb')[:8]}-{file_sig}"
         last_chapter = stem
         for pno in sorted(results_by_page.keys()):
             ent = results_by_page[pno]
@@ -731,10 +739,11 @@ async def import_textbook_material(
             _format_notes_md(Path(filename).stem, all_notes_items, short_prefix),
             encoding="utf-8",
         )
-        ok_cnt = sum(1 for e in results_by_page.values() if not e.get("skipped"))
-        skip_cnt = sum(1 for e in results_by_page.values() if e.get("skipped"))
-        fail_cnt = total_pages - len(results_by_page)
-        success_rate = round(((ok_cnt + skip_cnt) / total_pages) * 100.0, 2) if total_pages > 0 else 0.0
+        valid_results = {pno: ent for pno, ent in results_by_page.items() if 1 <= pno <= total_pages}
+        ok_cnt = sum(1 for e in valid_results.values() if not e.get("skipped"))
+        skip_cnt = sum(1 for e in valid_results.values() if e.get("skipped"))
+        fail_cnt = max(0, total_pages - len(valid_results))
+        success_rate = min(100.0, round(((ok_cnt + skip_cnt) / total_pages) * 100.0, 2)) if total_pages > 0 else 0.0
 
         # 成功率 >= 90% 时自动清理临时页图缓存以节省磁盘（保留 checkpoint 备查）
         if success_rate >= 90.0 and cache_dir.exists():
@@ -781,8 +790,11 @@ async def import_textbook_material(
 
 
 def _build_nodes_summary(existing_nodes: list[dict[str, Any]]) -> str:
+    """提供紧凑且有代表性的已有知识点目录（优先固定节点，最多 60 条），避免 AI 无限造新节点。"""
+    fixed_ids = {n["id"] for n in FIXED_NODES}
+    ordered = sorted(existing_nodes, key=lambda n: (0 if n["id"] in fixed_ids else 1, n.get("sort_order", 999), n["id"]))
     lines: list[str] = []
-    for n in existing_nodes[:30]:
+    for n in ordered[:60]:
         lines.append(f"- {n['id']} | {n['name']} ({n.get('chapter_label', '')})")
     return "\n".join(lines) if lines else "- limit-taylor | 0/0型极限 · 泰勒阶数对齐 (第1章)"
 
@@ -910,8 +922,9 @@ async def import_problem_set_material(
 
     eff_workers = workers or default_render_workers()
     eff_concurrency = max(1, concurrency or default_ai_concurrency())
+    file_sig = hashlib.sha1(Path(filename).name.encode("utf-8")).hexdigest()[:6]
     img_dir = SETTINGS.problems_img_dir / prefix
-    ckpt_path = SETTINGS.imports_dir / "_checkpoints" / f"problemset_{stem}.jsonl"
+    ckpt_path = SETTINGS.imports_dir / "_checkpoints" / f"problemset_{stem}_{file_sig}.jsonl"
 
     try:
         if pdf_mode == "scan":
@@ -1043,8 +1056,9 @@ async def import_problem_set_material(
                                 "official_solution_md": "（待补全原版解析，可结合题干由 AI 核验生成）",
                             }
                         )
-            for rec in records:
-                insert_problem(rec, preserve_cache=True)
+            with get_conn() as conn:
+                for rec in records:
+                    insert_problem(rec, preserve_cache=True, conn=conn)
             out_jsonl_candidate.parent.mkdir(parents=True, exist_ok=True)
             out_jsonl_candidate.write_text(
                 "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n",
@@ -1106,16 +1120,17 @@ async def import_problem_set_material(
                                 {"page": pno, "ok": False, "skipped": False, "error": str(err)[:300]},
                             )
                         finally:
-                            ok_cnt = sum(1 for e in results_by_page.values() if not e.get("skipped"))
-                            skip_cnt = sum(1 for e in results_by_page.values() if e.get("skipped"))
+                            ok_cnt = sum(1 for p_id, e in results_by_page.items() if p_id <= total_pages and not e.get("skipped"))
+                            skip_cnt = sum(1 for p_id, e in results_by_page.items() if p_id <= total_pages and e.get("skipped"))
                             fail_cnt = len(failed_list)
+                            processed_now = min(total_pages, ok_cnt + skip_cnt + fail_cnt)
                             prob_cnt = sum(len(e.get("problems") or []) for e in results_by_page.values())
                             _emit_progress(
                                 on_progress,
                                 phase="extracting",
                                 total_pages=total_pages,
                                 rendered_pages=total_pages,
-                                processed_pages=ok_cnt + skip_cnt + fail_cnt,
+                                processed_pages=processed_now,
                                 succeeded_pages=ok_cnt,
                                 skipped_pages=skip_cnt,
                                 failed_pages=fail_cnt,
@@ -1123,7 +1138,7 @@ async def import_problem_set_material(
                                 workers=workers_used,
                                 concurrency=conc,
                                 started_at=started_at,
-                                message=f"{label}: {ok_cnt + skip_cnt + fail_cnt}/{total_pages} 页（成功 {ok_cnt} / 跳过 {skip_cnt} / 失败 {fail_cnt} / 已识别 {prob_cnt} 题）",
+                                message=f"{label}: {processed_now}/{total_pages} 页（成功 {ok_cnt} / 跳过 {skip_cnt} / 失败 {fail_cnt} / 已识别 {prob_cnt} 题）",
                             )
 
                 await asyncio.gather(*(_one(p) for p in todo))
@@ -1196,8 +1211,9 @@ async def import_problem_set_material(
         if not records:
             raise ValueError("未能从该 PDF 中识别出任何有效题目或解析")
 
-        for rec in records:
-            insert_problem(rec, preserve_cache=True)
+        with get_conn() as conn:
+            for rec in records:
+                insert_problem(rec, preserve_cache=True, conn=conn)
 
         out_jsonl_candidate.parent.mkdir(parents=True, exist_ok=True)
         out_jsonl_candidate.write_text(
@@ -1205,10 +1221,11 @@ async def import_problem_set_material(
             encoding="utf-8",
         )
 
-        ok_cnt = sum(1 for e in results_by_page.values() if not e.get("skipped"))
-        skip_cnt = sum(1 for e in results_by_page.values() if e.get("skipped"))
-        fail_cnt = total_pages - len(results_by_page)
-        success_rate = round(((ok_cnt + skip_cnt) / total_pages) * 100.0, 2) if total_pages > 0 else 0.0
+        valid_results = {pno: ent for pno, ent in results_by_page.items() if 1 <= pno <= total_pages}
+        ok_cnt = sum(1 for e in valid_results.values() if not e.get("skipped"))
+        skip_cnt = sum(1 for e in valid_results.values() if e.get("skipped"))
+        fail_cnt = max(0, total_pages - len(valid_results))
+        success_rate = min(100.0, round(((ok_cnt + skip_cnt) / total_pages) * 100.0, 2)) if total_pages > 0 else 0.0
 
         out: dict[str, Any] = {
             "saved_file": f"data/imports/{out_jsonl_candidate.name}",

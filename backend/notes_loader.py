@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +38,8 @@ class NotesIndex:
 
 
 _NOTES_INDEX_CACHE: dict[str, NotesIndex] = {}
+# P2：倒排索引重建加锁，避免并发请求同时重建并交错写入 _index.json
+_NOTES_INDEX_LOCK = threading.Lock()
 
 
 def _extract_tokens(text: str) -> set[str]:
@@ -138,10 +142,11 @@ def _write_index_summary(folder: Path, idx: NotesIndex) -> None:
             "unique_tokens": len(idx.by_token),
             "top_tags": top_tags,
         }
-        (folder / "_index.json").write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        # 原子写入：先写 tmp 再 os.replace，避免并发读到半截 JSON
+        target = folder / "_index.json"
+        tmp_path = folder / f"_index.json.{os.getpid()}.{threading.get_ident()}.tmp"
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp_path, target)
     except Exception:
         pass
 
@@ -158,45 +163,50 @@ def get_notes_index(notes_dir: Path | str | None = None) -> NotesIndex:
     if cached is not None and cached.signature == sig:
         return cached
 
-    notes_by_id: dict[str, dict[str, Any]] = {}
-    by_tag_dd: dict[str, list[str]] = defaultdict(list)
-    by_token_dd: dict[str, list[str]] = defaultdict(list)
-    by_chapter_dd: dict[str, list[str]] = defaultdict(list)
-    tag_counts: Counter[str] = Counter()
+    with _NOTES_INDEX_LOCK:
+        cached = _NOTES_INDEX_CACHE.get(key)
+        if cached is not None and cached.signature == sig:
+            return cached
+        files, sig = _compute_dir_signature(folder)
+        notes_by_id: dict[str, dict[str, Any]] = {}
+        by_tag_dd: dict[str, list[str]] = defaultdict(list)
+        by_token_dd: dict[str, list[str]] = defaultdict(list)
+        by_chapter_dd: dict[str, list[str]] = defaultdict(list)
+        tag_counts: Counter[str] = Counter()
 
-    for md_file in files:
-        for note in _parse_note_file(md_file):
-            nid = note["id"]
-            notes_by_id[nid] = note
+        for md_file in files:
+            for note in _parse_note_file(md_file):
+                nid = note["id"]
+                notes_by_id[nid] = note
 
-    for nid, note in notes_by_id.items():
-        by_chapter_dd[note["chapter_file"]].append(nid)
-        for t in note.get("tags", []):
-            norm = t.strip().lower()
-            if norm:
-                by_tag_dd[norm].append(nid)
-                tag_counts[norm] += 1
-        token_src = " ".join(
-            [
-                note.get("title", ""),
-                " ".join(note.get("tags", [])),
-                note.get("trigger", ""),
-            ]
+        for nid, note in notes_by_id.items():
+            by_chapter_dd[note["chapter_file"]].append(nid)
+            for t in note.get("tags", []):
+                norm = t.strip().lower()
+                if norm:
+                    by_tag_dd[norm].append(nid)
+                    tag_counts[norm] += 1
+            token_src = " ".join(
+                [
+                    note.get("title", ""),
+                    " ".join(note.get("tags", [])),
+                    note.get("trigger", ""),
+                ]
+            )
+            for tok in _extract_tokens(token_src):
+                by_token_dd[tok].append(nid)
+
+        idx = NotesIndex(
+            signature=sig,
+            notes_by_id=notes_by_id,
+            by_tag=dict(by_tag_dd),
+            by_token=dict(by_token_dd),
+            by_chapter=dict(by_chapter_dd),
+            tag_counts=dict(tag_counts),
         )
-        for tok in _extract_tokens(token_src):
-            by_token_dd[tok].append(nid)
-
-    idx = NotesIndex(
-        signature=sig,
-        notes_by_id=notes_by_id,
-        by_tag=dict(by_tag_dd),
-        by_token=dict(by_token_dd),
-        by_chapter=dict(by_chapter_dd),
-        tag_counts=dict(tag_counts),
-    )
-    _NOTES_INDEX_CACHE[key] = idx
-    _write_index_summary(folder, idx)
-    return idx
+        _NOTES_INDEX_CACHE[key] = idx
+        _write_index_summary(folder, idx)
+        return idx
 
 
 def load_all_notes(notes_dir: Path | str | None = None) -> dict[str, dict[str, Any]]:

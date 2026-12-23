@@ -877,6 +877,8 @@ html.is-desktop:not(.is-maximized) .win-resize-handle {
   background: var(--amber-soft);
   padding: 1px 7px;
   border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .board-stem {
@@ -1516,9 +1518,9 @@ html.is-desktop:not(.is-maximized) .win-resize-handle {
 .board-link-info {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  flex: 1;
+  gap: 4px;
+  min-width: 180px;
+  flex: 1 1 180px;
 }
 
 .board-link-meta {
@@ -1532,12 +1534,11 @@ html.is-desktop:not(.is-maximized) .win-resize-handle {
 
 .board-link-stem {
   font-size: 13px;
+  line-height: 1.65;
   color: var(--ink-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-height: 5.5em;
 }
 
 /* 底部收起后一键重开板书条 */

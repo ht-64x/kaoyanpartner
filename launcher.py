@@ -206,9 +206,13 @@ class DesktopWindowApi:
         if form is None:
             return None, 0
         try:
-            return form, int(form.Handle.ToInt32())
+            # 64 位 Windows 上 HWND 可能超过有符号 32 位范围，必须使用 ToInt64()
+            return form, int(form.Handle.ToInt64())
         except Exception:
-            return form, 0
+            try:
+                return form, int(form.Handle.ToInt32())
+            except Exception:
+                return form, 0
 
     def minimize(self) -> dict[str, bool]:
         if self._window is not None:

@@ -419,10 +419,16 @@ def tool_search_problems(
     node_id: str | None = None,
     only_unseen: bool = False,
     limit: int = 10,
+    ignore_whitelist: bool = False,
 ) -> dict[str, Any]:
-    """检索题库（遵守白名单，不泄露官方解析）。"""
+    """检索题库（默认遵守白名单，不泄露官方解析）。ignore_whitelist 仅在用户明确要求跨全书搜索时开启。"""
     limit = max(1, min(20, int(limit or 10)))
-    q = query_eligible_problems(topic=keyword, node_id=node_id, count=40)
+    q = query_eligible_problems(
+        topic=keyword,
+        node_id=node_id,
+        count=40,
+        ignore_whitelist=bool(ignore_whitelist),
+    )
     attempted_ids = get_effective_attempted_problem_ids()
     items = q["problems"]
     if only_unseen:
@@ -442,6 +448,8 @@ def tool_search_problems(
             for p in items[:limit]
         ],
         "blocked_missing_tags": q["blocked_missing_tags"],
+        "blocked_count": q.get("blocked_count", 0),
+        "total_eligible": q.get("all_eligible_count", 0),
     }
 
 
@@ -503,10 +511,12 @@ async def _ingest_custom_problem(text: str, image_path: str | None = None, sourc
     notes_list = list(load_all_notes().values())
     sys_prompt = build_custom_problem_ingest_prompt(fixed_nodes, notes_list)
 
+    valid_image_path: str | None = None
     user_content: str | list[dict[str, Any]]
     if image_path:
         abs_img = _resolve_problem_image_abs(image_path)
         if abs_img:
+            valid_image_path = image_path
             data_url = encode_image_to_data_url(abs_img)
             user_content = [
                 {"type": "text", "text": f"用户输入说明：{text or '请识别图中数学题目并完成录入求解'}"},
@@ -554,7 +564,7 @@ async def _ingest_custom_problem(text: str, image_path: str | None = None, sourc
         "prereq_tags": ingested.prereq_tags or ["自定义题目"],
         "note_ids": note_ids,
         "stem_md": ingested.stem_md.strip(),
-        "stem_image": image_path,
+        "stem_image": valid_image_path,
         "official_solution_md": ingested.official_solution_md.strip(),
         "is_isomorphic": False,
         "parent_problem_id": None,
@@ -652,7 +662,15 @@ async def tool_step_qa(
 
     skeleton = json.loads(prob["skeleton_json"]) if prob.get("skeleton_json") else {"steps": []}
     steps = skeleton.get("steps", [])
-    step_idx = next((i for i, s in enumerate(steps) if s.get("step_id") == step_id), 0)
+    matched_idx = next((i for i, s in enumerate(steps) if s.get("step_id") == step_id), None)
+    stale_step_note = ""
+    if matched_idx is None:
+        step_idx = 0
+        if steps:
+            stale_step_note = f"\n（注：原聚焦步骤 {step_id} 已随板书更新失效，已自动切回最新板书 Step 1）"
+            step_id = steps[0].get("step_id") or step_id
+    else:
+        step_idx = matched_idx
     step = steps[step_idx] if steps else {"step_id": step_id, "title": "当前步骤", "goal": "", "key_formula": "", "basis": "常规变形"}
 
     prev_stuck_round = get_step_stuck_round(session_id, problem_id, step_id)
@@ -676,7 +694,7 @@ async def tool_step_qa(
         f"本步关键公式：{step.get('key_formula')}\n"
         f"方法依据：{step.get('basis')}\n"
         f"该步累计卡壳轮次：{next_round}（>=2 已触发逃生阀）\n"
-        f"学生本轮追问：{user_message}"
+        f"学生本轮追问：{user_message}{stale_step_note}"
     )
 
     xml_ctx = build_xml_context(
@@ -756,10 +774,11 @@ async def tool_analyze_sketch(
         else:
             xml_ctx = f"<user_state>学生附言：{note or '请帮我定位图中草稿纸推导错误'}</user_state>"
     else:
+        sketch_notes_md = assemble_notes_for_problem([], [], problem_stem=note)[0] if note else ""
         xml_ctx = build_xml_context(
             problem="（题目内容位于手写草稿纸图片中）",
             official_solution="（无预设官方解析，请先自行严谨验算图中每一步推导）",
-            teacher_notes_md=assemble_notes_for_problem(["0/0型极限", "等价无穷小", "泰勒展开"])[0],
+            teacher_notes_md=sketch_notes_md or "（未绑定具体章节，请直接按图中手写步骤严谨定位错误）",
             user_memory="用户正在独立草稿推导，请直击错误行。",
             user_state=f"学生附言：{note or '请帮我定位草稿纸上错在哪一行'}",
         )
@@ -992,6 +1011,10 @@ AGENT_TOOLS: list[dict[str, Any]] = [
                     "node_id": {"type": "string"},
                     "only_unseen": {"type": "boolean"},
                     "limit": {"type": "integer"},
+                    "ignore_whitelist": {
+                        "type": "boolean",
+                        "description": "仅在用户明确要求“跨全部已导入书目搜索/不看白名单”时传 true，否则必须留空",
+                    },
                 },
             },
         },
@@ -1305,12 +1328,23 @@ _TOOL_META_LABELS = {
 
 _PROBLEM_ONLY_RE = re.compile(
     r"(只给|只要|只出|仅给|仅出|单出).{0,6}(题|练习)|"
-    r"(不|别|不要|不用|先不|先别|勿).{0,6}(给|开|出|生成|写|显示|剧透|看).{0,6}(板书|答案|解析|提示|思路|步骤)"
+    r"(不|别|不要|不用|先不|先别|勿).{0,6}(给|开|出|生成|写|显示|剧透|看).{0,6}(板书|答案|解析|提示|思路|步骤)|"
+    # P2：新增真实口语触发词
+    r"别剧透|不要剧透|我自己做|自己先做|无答案|不要答案|不给答案|别给答案"
+)
+
+# 绝不触发“只给题目模式”的说法（“不要用提示里的结论”之类其实是在问思路）
+_PROBLEM_ONLY_NEGATION_RE = re.compile(
+    r"(不|别|勿|无需|不用).{0,4}(用|按|照|参考|依赖).{0,6}(提示|板书|解析|答案).{0,8}(里|中|的)"
 )
 
 
 def _wants_problem_only(text: str) -> bool:
-    return bool(_PROBLEM_ONLY_RE.search(text or ""))
+    if not text:
+        return False
+    if _PROBLEM_ONLY_NEGATION_RE.search(text):
+        return False
+    return bool(_PROBLEM_ONLY_RE.search(text))
 
 
 def _should_bypass_step_qa(text: str) -> bool:
@@ -1324,12 +1358,15 @@ def _should_bypass_step_qa(text: str) -> bool:
         r"(出|来|给|生成|刷|整).{0,18}(道题|练习|小测|混编|同构|变式题|讲义|卷|pdf|PDF)",
         r"白名单|刚学完|学完了|移出白名单|移除.{0,8}白名单",
         r"(做|写|生成|重构|重写|重做|重新|重建|换一道|打开|关闭|收起|刷新|更新|展开|细化|详细|补全).{0,8}板书|帮我给这道题.{0,6}板书|板书.{0,8}(太简单|太简略|太粗|不够详细|详细|展开|多拆|重构|重写)",
-        r"(加入|写进|写入|记入|清理|清空|清除|删除|删掉|重置|撤销).{0,8}(错点|错题|记录|历史|对话|笔记|节点|题目|PDF|pdf)",
+        r"(加入|写进|写入|记入|清理|清空|清除|删除|删掉|删了|重置|撤销).{0,8}(错点|错题|记录|历史|对话|笔记|节点|题目|PDF|pdf)|(?:把|将).{0,10}(错点|错题|记录|历史|对话|笔记|节点|这道题|那个题|这题|题目|PDF|pdf).{0,4}(删除|删掉|删了|清理|清空|清除|移出)",
         r"记错|记为错|记一笔|打卡|标记为|独立做对|纯粗心|错题本",
         r"pdf|PDF|打印|导出|讲义|试卷|卷子|题单|练习册",
         r"错点地图|薄弱错点|健康度|红灯有哪些|查一下.{0,10}(错点|薄弱|笔记|二级结论|题库|设置)|搜一下|题库里有|备份数据库|录入题库|录入新题|再来一道|同构微调",
-        r"(切换|改|换|调|设置|打开|开启|关闭).{0,10}(深色|浅色|暗黑|夜间|主题|模式|思考强度|推理强度|模型|性格|提示词|设置|导入|分栏|宽度|比例)",
-        r"思考强度|推理强度|重命名.{0,6}(对话|会话|节点)|新建.{0,6}(节点|笔记)|改.{0,6}(笔记|题目|解析)",
+        r"(切换|改|换|调|设置|打开|开启|关闭).{0,8}(深色|浅色|暗黑|夜间|主题|深色模式|浅色模式|暗黑模式|夜间模式|思考强度|推理强度|模型|性格|提示词|设置|导入|分栏|宽度|比例)",
+        r"思考强度|推理强度|重命名.{0,6}(对话|会话|节点)|新建.{0,6}(节点|笔记)|(?:帮我|请)?(?:修改|编辑|更新|改一下).{0,4}(笔记|题干|解析)",
+        # P2：补全缺失的真实操作指令，并避免“把题目里的 sin x 改成 cos x / 求极限的模式”误命中
+        r"把主题调(暗|亮)|调(暗|亮)主题|换成(深色|浅色|暗黑)|切(换)?成(深色|浅色|暗黑)",
+        r"(展开|打开|显示).{0,6}(提示|原版解析|原题解析|标准答案)|(?:直接|给我|我要|我想)?(?:看看答案|看答案|对一下答案|核对答案)",
     )
     return any(re.search(p, text or "") for p in patterns)
 
@@ -1430,6 +1467,7 @@ async def _execute_tool_call(
                 node_id=args.get("node_id"),
                 only_unseen=bool(args.get("only_unseen")),
                 limit=int(args.get("limit", 10)),
+                ignore_whitelist=bool(args.get("ignore_whitelist")),
             ),
         }
 
@@ -1484,7 +1522,15 @@ async def _execute_tool_call(
         return {"ok": True, "backup_path": str(dest) if dest else None}
 
     if fn_name == "delete_or_clear_attempts":
-        scope = str(args.get("scope") or "all").strip().lower()
+        scope = str(args.get("scope") or "").strip().lower()
+        # P0-2：⛔ 绝不默认 scope="all"！缺失或非法 scope 一律拒绝执行，避免误清空全部错题。
+        if scope not in ("all", "node", "problem", "attempt", "last_n", "last"):
+            return {
+                "ok": False,
+                "error": "缺少明确的 scope 参数（可选：all/node/problem/attempt/last_n）",
+            }
+        if scope == "last_n":
+            scope = "last"
         pid = args.get("problem_id")
         if scope == "problem" and not pid:
             pid = (active_problem["id"] if active_problem else None) or (recent_problem_ids[-1] if recent_problem_ids else None)
@@ -1855,9 +1901,11 @@ async def handle_chat(
 
     # 1. 图片快速路径：区分“原题制板书”与“手写草稿纠错”
     if image_path:
+        looks_like_sketch_query = bool(re.search(r"草稿|哪里.*错|错在哪|算错|步骤.*对|纠错|批改|看.*对不对", text))
         wants_board = image_intent == "problem" or (
             image_intent == "auto"
             and (not active_problem_id)
+            and (not looks_like_sketch_query)
             and bool(re.search(r"板书|讲这|这道题|怎么做|求解|帮我解", text))
         )
         if wants_board:
@@ -1977,20 +2025,49 @@ async def handle_chat(
         "sessions_changed": False,
     }
 
+    # P0-3：检测并清理 DeepSeek/模型偶发泄漏到正文的原始 DSML/XML 工具调用标签
+    _dsml_leak_re = re.compile(
+        r"<\s*[｜|]{1,2}\s*DSML\s*[｜|]{1,2}[\s\S]*?(?:</\s*[｜|]{1,2}\s*DSML\s*[｜|]{1,2}[^>]*>|$)|"
+        r"<\s*(?:function_calls|invoke\s+name=)[\s\S]*?(?:</\s*(?:function_calls|invoke)\s*>|$)",
+        re.IGNORECASE,
+    )
+
+    def _has_tool_markup_leak(content_text: str) -> bool:
+        return bool(_dsml_leak_re.search(content_text or ""))
+
+    def _strip_tool_markup_leak(content_text: str) -> str:
+        cleaned = _dsml_leak_re.sub("", content_text or "")
+        cleaned = re.sub(r"</?\s*[｜|]{1,2}\s*DSML\s*[｜|]{1,2}[^>]*>", "", cleaned, flags=re.IGNORECASE)
+        return cleaned.strip()
+
     final_reply = ""
+    dsml_retried = False
     for _step in range(MAX_REACT_STEPS):
-        ai_msg = await llm_client.chat_with_tools(messages, AGENT_TOOLS, tool_choice="auto", max_tokens=1200)
+        ai_msg = await llm_client.chat_with_tools(messages, AGENT_TOOLS, tool_choice="auto", max_tokens=2048)
         tool_calls = ai_msg.get("tool_calls") or []
+        raw_content = (ai_msg.get("content") or "").strip()
 
         if not tool_calls:
-            final_reply = (ai_msg.get("content") or "").strip()
+            if _has_tool_markup_leak(raw_content):
+                if not dsml_retried and _step < MAX_REACT_STEPS - 1:
+                    dsml_retried = True
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": "系统提示：你刚才在正文中输出了原始 XML/DSML 工具标签。请改为使用标准结构化 tool_calls 调用工具，或直接用清晰中文给出最终答复，严禁输出任何 DSML/XML 标签。",
+                        }
+                    )
+                    continue
+                final_reply = _strip_tool_markup_leak(raw_content)
+                break
+            final_reply = raw_content
             break
 
-        # 将模型的 tool_calls 消息原样追加进上下文
+        # 将模型的 tool_calls 消息原样追加进上下文（清理可能混入 content 的 DSML 碎片）
         messages.append(
             {
                 "role": "assistant",
-                "content": ai_msg.get("content") or "",
+                "content": _strip_tool_markup_leak(raw_content) if _has_tool_markup_leak(raw_content) else raw_content,
                 "tool_calls": tool_calls,
             }
         )
@@ -1999,26 +2076,39 @@ async def handle_chat(
             call_id = call.get("id") or f"call_{uuid.uuid4().hex[:8]}"
             fn_info = call.get("function") or {}
             fn_name = fn_info.get("name") or ""
-            raw_args = fn_info.get("arguments") or "{}"
-            try:
-                args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-            except json.JSONDecodeError:
-                args = {}
+            raw_args = fn_info.get("arguments")
+            if raw_args is None or raw_args == "":
+                args: Any = {}
+                parse_err: str | None = None
+            elif isinstance(raw_args, dict):
+                args = dict(raw_args)
+                parse_err = None
+            else:
+                try:
+                    args = json.loads(str(raw_args))
+                    parse_err = None if isinstance(args, dict) else "工具参数必须是 JSON 对象"
+                except json.JSONDecodeError as je:
+                    args = None
+                    parse_err = f"工具参数 JSON 解析失败（{je.msg}），请重新生成完整合法的 JSON 对象参数"
 
-            try:
-                result = await _execute_tool_call(
-                    fn_name,
-                    args,
-                    session_id=session_id,
-                    active_problem=active_prob,
-                    recent_problem_ids=recent_ids,
-                    blind_mode_default=blind_mode,
-                    side_effects=side_effects,
-                )
-            except Exception as err:
-                result = {"ok": False, "error": str(err)}
+            # P0-2：参数 JSON 截断或非法时，绝不静默以 {} 执行破坏性工具！
+            if parse_err is not None:
+                result: dict[str, Any] = {"ok": False, "error": parse_err}
+            else:
+                try:
+                    result = await _execute_tool_call(
+                        fn_name,
+                        args,
+                        session_id=session_id,
+                        active_problem=active_prob,
+                        recent_problem_ids=recent_ids,
+                        blind_mode_default=blind_mode,
+                        side_effects=side_effects,
+                    )
+                except Exception as err:
+                    result = {"ok": False, "error": str(err)}
 
-            if fn_name not in side_effects["executed_tools"]:
+            if parse_err is None and fn_name not in side_effects["executed_tools"]:
                 side_effects["executed_tools"].append(fn_name)
             # 更新本轮上下文里的 recent_ids 与 active_prob，便于后续步骤引用
             if side_effects["board_problem"]:
@@ -2038,9 +2128,12 @@ async def handle_chat(
                 }
             )
 
+    if _has_tool_markup_leak(final_reply):
+        final_reply = _strip_tool_markup_leak(final_reply)
+
     if not final_reply and side_effects["executed_tools"]:
         try:
-            final_reply = await llm_client.chat(messages, temperature=0.2, max_tokens=600)
+            final_reply = _strip_tool_markup_leak(await llm_client.chat(messages, temperature=0.2, max_tokens=800))
         except Exception:
             final_reply = ""
 
@@ -2057,6 +2150,8 @@ async def handle_chat(
             )
         elif side_effects["problems"]:
             final_reply = f"已严格按已学白名单为你挑出 **{len(side_effects['problems'])}** 道练习题，卡壳直接点题卡右下角生成板书："
+        elif dsml_retried and not side_effects["executed_tools"]:
+            final_reply = "抱歉，刚才模型输出格式异常，已自动拦截未执行误操作，请重试或换一种表述。"
         else:
             final_reply = "已完成操作，还有其他需要随时告诉我。"
 
